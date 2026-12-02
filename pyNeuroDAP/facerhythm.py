@@ -21,6 +21,7 @@ import copy
 import glob
 import json
 import os
+import re
 import subprocess
 import warnings
 
@@ -147,12 +148,25 @@ def ni_samples_to_frames(ni_samples, sync):
     return frames, times
 
 
-def get_trial_frames(trial_table, sync, n_video_frames=None):
+# Sessions whose name contains one of these have no clamping at all, whatever
+# isClamp says in their trial table.
+UNCLAMP_SESSION_REGEX = r'unclamp|ctrl|control'
+
+
+def is_unclamp_session(session):
+    """True if the session name marks it as having no clamping (unclamp / ctrl / control)."""
+    return re.search(UNCLAMP_SESSION_REGEX, os.path.basename(str(session).rstrip('/')),
+                     flags=re.IGNORECASE) is not None
+
+
+def get_trial_frames(trial_table, sync, n_video_frames=None, session=None):
     """
     Add video-frame columns to the trial table.
 
     New columns:
-        trial_type      'clamp' or 'unclamp' (from isClamp)
+        trial_type      'clamp' or 'unclamp' (from isClamp). If `session` is
+                        given and its name marks a no-clamp session (see
+                        `is_unclamp_session`), every trial is 'unclamp'.
         cue_time_s      cue time on the session clock
         cue_frame       video frame at cue
         outcome_frame   video frame at outcome (CueTime + OutcomeTime)
@@ -180,6 +194,8 @@ def get_trial_frames(trial_table, sync, n_video_frames=None):
 
     out = trial_table.copy()
     out['trial_type'] = np.where(out['isClamp'].astype(bool), 'clamp', 'unclamp')
+    if session is not None and is_unclamp_session(session):
+        out['trial_type'] = 'unclamp'
 
     cue = out['CueTime'].to_numpy(float)
     out['cue_frame'], out['cue_time_s'] = ni_samples_to_frames(cue, sync)

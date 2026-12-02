@@ -45,6 +45,31 @@ Useful script options: `--steps VQT TCA` redoes spectrograms and factors from
 saved point tracking; `--demo_frames 1500` writes an overlay video of the
 tracked points; `--cpu` forces CPU.
 
+## Batch workflow (added 2026-12-02)
+
+For many sessions, use the scripts instead of notebook 00:
+
+1. Mac, `face_rhythm` env: `python prepare_sessions.py SESSION ...` or
+   `--root <folder> --pattern '202611*-SL48*'`. An ROI editor opens per
+   session with default polygons already in place (the session's own saved
+   ROIs, else the previous session of the same animal, else the previous
+   session, else a generic shape). Adjust, press Enter, next session. After
+   the last one it writes `trial_frames.csv`, `ROIs.h5`, `params.json` and
+   `roi_polygons.json` for every session without further input, and lists the
+   prepared sessions in `prepared_sessions.txt`.
+2. Mac: `./upload_sessions.sh` uploads the scripts plus each session's video
+   and inputs to `<REMOTE_DIR>/data/<session>/` over one login.
+3. Kempner: `./submit_all.sh` submits one job per session that has inputs and
+   no results (`--dry-run` to list, `--force` to rerun).
+4. Mac: `./upload_sessions.sh --download` fetches each session's
+   `facerhythm_results.npz`.
+
+Tested: editor logic with simulated mouse and key events; the full prepare run
+on three real sessions with a scripted stand-in for the editor (about 10 s per
+session); `submit_all.sh` selection logic on a mock folder. Not tested: the
+editor window with a real mouse, and `upload_sessions.sh` / `submit_all.sh`
+against the cluster.
+
 ## Environments
 
 - Mac `face_rhythm` env (created 2026-12-02): Python 3.12, `pip install
@@ -107,7 +132,11 @@ camera kept writing for about 7 s after the timestamps stopped).
 
 ## My calls (correct me if wrong)
 
-- Trial labels come from `trialTable.isClamp`. Default trial selection in
+- Trial labels come from `trialTable.isClamp`, except that a session whose name
+  contains `unclamp`, `ctrl` or `control` (any case) has every trial labelled
+  unclamp (`frh.is_unclamp_session`; rule from Shun, 2026-12-02). `isClamp` in
+  `trial_frames.csv` is left as MATLAB wrote it; only `trial_type` changes. 12 of
+  the 251 prepared sessions had `isClamp` set in such a session. Default trial selection in
   notebook 02 is `isTone and isReward`, matching the MATLAB script.
 - Trials are cut around the cue, default -2 s to +10 s, set in notebook 02.
 - Spectrogram `downsample_factor` is 10 (Face Rhythm's template uses 20), for
