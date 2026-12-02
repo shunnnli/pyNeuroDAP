@@ -46,6 +46,7 @@ dependencies = [
     "tables>=3.7.0",
     "tqdm>=4.60.0",
     "mat73>=0.58.0",
+    "mat-io>=1.0.0",
     "dask>=2022.0.0",
     "PySide6>=6.0.0",
 ]
