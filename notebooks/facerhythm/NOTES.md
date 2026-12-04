@@ -64,11 +64,134 @@ For many sessions, use the scripts instead of notebook 00:
 4. Mac: `./upload_sessions.sh --download` fetches each session's
    `facerhythm_results.npz`.
 
+Batches by animal (added 2026-12-02, because lab storage on Kempner is tight):
+the remote folder is now `/n/holylfs06/LABS/bsabatini_lab/Lab/shunnnli/facerhythm`
+(about 2.3 TiB free of the lab's 12 TiB; `holylabs` is full at 4 TiB). Upload one
+animal with `./upload_sessions.sh --match M445` (200 to 365 GB per animal), run
+`./submit_all.sh`, fetch with `./upload_sessions.sh --download --match M445`,
+then on Kempner `./cleanup_done.sh --delete` removes the videos of sessions
+that have results (`--analysis` also removes `analysis_files`).
+
+Server-to-server route (added 2026-12-02): the Mac upload ran at about 12 MB/s,
+and the O2 transfer node cannot open a connection to Kempner, but Kempner can
+log in to O2. So `pull_sessions.sh` runs ON KEMPNER and pulls each session from
+`transfer.rc.hms.harvard.edu:/n/files/Neurobio/...`. One command in tmux:
+`./pull_sessions.sh --match M445 --jobs 4 --submit` pulls, submits each
+session's job as its video lands, and the job deletes its own video and
+`analysis_files` once `facerhythm_results.npz` exists (`--keep-files` to keep
+them). Pulling pauses while the lab has under 300 GB left (`--keep-free`).
+`./pull_sessions.sh --push-results` writes the result files back to Neurobio.
+All of this was tested only with stand-in commands on the Mac.
+
+One command per animal (added 2026-12-02): on Kempner, in tmux,
+`./run_facerhythm.sh --animal M445` (or several `--animal`, or `--all`) pulls
+the sessions from O2 4 at a time, submits each job as its video lands, lets
+jobs clean up after themselves, waits for them, and copies the results back to
+Neurobio. `--status` shows where each animal stands. It wraps
+`pull_sessions.sh --submit --finish`. Tested with stand-ins only.
+
 Tested: editor logic with simulated mouse and key events; the full prepare run
 on three real sessions with a scripted stand-in for the editor (about 10 s per
 session); `submit_all.sh` selection logic on a mock folder. Not tested: the
 editor window with a real mouse, and `upload_sessions.sh` / `submit_all.sh`
 against the cluster.
+
+## One face baseline for all animals and sessions (2026-12-03)
+
+Goal (Shun): every point of the grid sits on the same face location in every
+session of every animal. The published Face Rhythm paper does this with one
+point grid moved onto each session by rigid registration; each session is then
+factorized separately and factors are matched afterwards. Our first pass drew
+ROIs per session, which breaks that. `prepare_sessions.py` now works like this
+(fourth design of the day; this one adds the non-rigid step):
+
+- **Reference picture** per session: its middle frame. A median of ~300
+  licking frames was tried and dropped the same day (Shun): it was blurry
+  around the snout, showed no tongue, cost ~12 s per session, and registered
+  two M445 sessions no better than single frames or a pre-cue median (face
+  correlation 0.86-0.88 for all four).
+- **Face baseline**: one tight outline of the face, drawn once. The arrow keys
+  browse the video, starting 0.3 s after a reward (from an earlier
+  `trial_frames.csv`, else the middle of the session), to find a licking frame.
+- **Margin** (Shun's method): the tracked region is the baseline expanded
+  uniformly by a percentage (slider, default 5%). The background mask is a
+  further expansion (slider, default 12% beyond). Neither is drawn.
+- **Landmarks**: keys 1-5 = eye front corner (towards the nose), eye back
+  corner, nose tip, mouth corner, chin (changed 2026-12-04 from a single eye
+  point, which was ambiguous by several px). Draggable. Two are the minimum;
+  the intended three give a best fit and a fit error in the title.
+  The session where two are first clicked is the baseline session. In any
+  other session with the same landmarks the coarse placement is the shift +
+  rotation + size change that best puts the baseline's landmarks on that
+  session's. Priya's 3x weight for face over apparatus landmarks has no effect
+  here because we click no apparatus landmarks.
+- **Within an animal**: `A` registers the other sessions' middle frame to
+  the animal's first session (OpenCV ECC, shift + rotation) and they then
+  follow that session's placement. Or place by hand (drag, `[ ]`, `- =`).
+- **Non-rigid step** (`face_registration.py`, port of Priya Srikanth's
+  `facemesh.core.register`): DeepFlow on the coarsely aligned pictures, three
+  smoothing zones (mouth raw / face interior light / outside strong), fold
+  repair, and fallbacks to the coarse placement where DeepFlow is worse. Chain:
+  session -> its animal's first session -> baseline session. Her pixel
+  constants are scaled by (width of our tracked region / 400). Our one
+  addition: within ~30 px of the picture border the field fades to the coarse
+  placement, because our snouts reach the frame edge and DeepFlow was 15 px
+  wrong there. Runs after Enter for all sessions (about 1 s per session);
+  `n` previews it in the registered view. `--no-nonrigid` switches it off.
+- **Checking**: `v` registered view, `n` non-rigid on/off in it, `g` / `G`
+  overviews. After Enter: `roi_qc/<animal>.png` (every session moved onto the
+  baseline session) and `roi_qc/registration.csv`.
+- **Points**: one grid (9 px) in baseline coordinates inside the tracked
+  region. `facerhythm/point_grid.npz` holds `grid`, `points_px` (where each
+  grid point sits in this session), `grid_index` (which grid points were inside
+  the picture and tracked, in the order of the spatial factor), `transform`
+  (coarse) and `placement` (method used). Under half in view = refused.
+- `roi_polygons.json`: `ROI_0` / `ROI_1` as placed (coarse), plus `shared`
+  (baseline, margins, transform, clicked landmarks, registration).
+- Selecting sessions: `--animal NAME` (repeatable), `--drawn-only` (the 11
+  animals that had ROIs), `--pattern`. `prepared_sessions.txt` accumulates.
+
+Commands:
+
+    conda activate face_rhythm
+    python prepare_sessions.py --root "<202604-BiPOLES>" --drawn-only
+    # then on Kempner (copy the scripts and prepared_sessions.txt there first)
+    ./run_facerhythm.sh --animal M445 --redo
+
+Editor workflow as of the evening of 2026-12-03 (Shun's request: no explicit
+baseline session, see the warp before committing, buttons):
+- Button panel on the right; every button shows its key.
+- Draw the outline and place eye + nose in any session. The first session
+  with two landmarks is what the others are lined up to (no `b` key any more).
+- In another session: place eye + nose (needed only in an animal's first
+  session), press `a` ("apply here"): coarse placement, then the fine
+  (non-rigid) warp, and the outline is DRAWN through that warp. `A` does the
+  rest of the animal.
+- Outline edits made in a warped session are mapped back through the warp
+  into the one shared outline, so they appear in every session.
+- `n` switches the fine warp off / on for one session (saved, respected when
+  preparing). Moving a landmark makes the fine warp stale until `a` again.
+
+Tests (headless: simulated mouse / key events, output to a scratch folder):
+- Made-up animal = M445's reference picture 5% smaller, turned 5 degrees,
+  shifted, plus a smooth 5 px bend. Grid-point error: landmarks only median
+  6.3 px (95%: 10.1); with the non-rigid step 0.2 px (95%: 0.7).
+- Real pictures (middle frames): 3 further M445 sessions and SL478 by eye +
+  nose landmarks read off a picture; the eye lands on the same spot in the
+  check sheets (`examples/check_sheet_*_test.png`).
+Not tested: the live window with a real mouse, a full run over all animals,
+`--redo` on Kempner. Analysis code does not use `point_grid.npz` yet.
+
+## Factor video (added 2026-12-03)
+
+`frh.make_factor_video(session_folder, factor, trial_number=..., duration_s=20,
+speed=1.0)` writes an mp4 to `facerhythm/visualizations/`: face video with the
+tracked points (size = loading on the factor, brightness = factor activity)
+next to all factor time courses with cue and outcome lines. Last cell of
+notebook 02. Runs on the Mac from `facerhythm_results.npz` plus the original
+avi; uses ffmpeg, about 30 s to render 20 s. Points are drawn at their resting
+positions because per-frame positions are deleted after the cluster run. Frame
+seeking was checked to be exact on 31 consecutive frames of one M445 session.
 
 ## Environments
 
@@ -133,7 +256,7 @@ camera kept writing for about 7 s after the timestamps stopped).
 ## My calls (correct me if wrong)
 
 - Trial labels come from `trialTable.isClamp`, except that a session whose name
-  contains `unclamp`, `ctrl` or `control` (any case) has every trial labelled
+  contains `unclamp`, `ctrl`, `control` or `bringback` (any case; bringback added 2026-12-03) has every trial labelled
   unclamp (`frh.is_unclamp_session`; rule from Shun, 2026-12-02). `isClamp` in
   `trial_frames.csv` is left as MATLAB wrote it; only `trial_type` changes. 12 of
   the 251 prepared sessions had `isClamp` set in such a session. Default trial selection in

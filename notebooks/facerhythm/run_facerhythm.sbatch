@@ -53,6 +53,21 @@ python "$script_dir/run_facerhythm.py" --session_dir "$session_dir"
 status=$?
 set -e
 
+# With FR_CLEANUP=1 (set by pull_sessions.sh --submit and submit_all.sh
+# --cleanup): once the small results file exists, delete the staged video and
+# the large intermediate files to free space. Nothing is deleted if the run
+# failed or the results file is missing.
+if [ "${FR_CLEANUP:-0}" = 1 ]; then
+  if [ "$status" -eq 0 ] && [ -s "$session_dir/facerhythm/facerhythm_results.npz" ]; then
+    freed=$(du -shc "$session_dir"/cam1-*.avi "$session_dir/facerhythm/analysis_files" 2>/dev/null | tail -1 | cut -f1)
+    rm -f -- "$session_dir"/cam1-*.avi
+    rm -rf -- "$session_dir/facerhythm/analysis_files"
+    echo "Cleanup: removed video and analysis_files (${freed:-?})"
+  else
+    echo "Cleanup skipped: run failed or no results file; video and intermediates kept"
+  fi
+fi
+
 # Keep the job logs next to the results
 log_dir="$session_dir/facerhythm/slurm_logs"
 mkdir -p "$log_dir"

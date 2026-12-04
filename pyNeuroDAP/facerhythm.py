@@ -150,11 +150,11 @@ def ni_samples_to_frames(ni_samples, sync):
 
 # Sessions whose name contains one of these have no clamping at all, whatever
 # isClamp says in their trial table.
-UNCLAMP_SESSION_REGEX = r'unclamp|ctrl|control'
+UNCLAMP_SESSION_REGEX = r'unclamp|ctrl|control|bringback'
 
 
 def is_unclamp_session(session):
-    """True if the session name marks it as having no clamping (unclamp / ctrl / control)."""
+    """True if the session name marks it as having no clamping (unclamp / ctrl / control / bringback)."""
     return re.search(UNCLAMP_SESSION_REGEX, os.path.basename(str(session).rstrip('/')),
                      flags=re.IGNORECASE) is not None
 
@@ -537,3 +537,209 @@ def plot_tracking_quality(project_folder, fs=None, video_key='0', max_frames=500
     stats = {'median_px': median_px, 'p95_px': p95_px, 'flagged': flagged,
              'point_positions': home}
     return fig, stats
+
+
+# ----------------------------------------------------------------------------
+# Factor video
+# ----------------------------------------------------------------------------
+
+def _read_gray_frames(video_path, start_frame, n_frames, fps, width, height):
+    """Yield `n_frames` consecutive grayscale frames (height, width) starting at `start_frame`."""
+    # ffmpeg starts at the frame whose timestamp is nearest to -ss, so the
+    # frame's own timestamp is exact (checked against decoding from the start
+    # on 31 consecutive frames; a half-frame offset is off by one half the time)
+    start_s = max(0.0, start_frame / fps)
+    cmd = ['ffmpeg', '-v', 'error', '-ss', f'{start_s:.6f}', '-i', video_path,
+           '-frames:v', str(int(n_frames)), '-f', 'rawvideo', '-pix_fmt', 'gray', '-']
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    try:
+        size = width * height
+        for _ in range(int(n_frames)):
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                return
+            yield np.frombuffer(buf, np.uint8).reshape(height, width)
+    finally:
+        proc.stdout.close()
+        proc.terminate()
+        proc.wait()
+
+
+def make_factor_video(session_folder, factor, trial_number=None, start_s=None,
+                      duration_s=30.0, pre_s=2.0, output_path=None, playback_fps=30,
+                      speed=1.0, project_folder=None, gamma=0.6):
+    """
+    Render a clip of the face video next to the factor time courses.
+
+    Left: the video with the tracked points drawn at their resting positions.
+    Point size shows how strongly a point loads on `factor`; the points light
+    up when the factor is active. Right: all factors (z-scored) over the clip,
+    `factor` highlighted, with a cursor at the current time and the cues and
+    outcomes of the trials in the clip (clamp / unclamp coloured).
+
+    The per-frame point positions are not kept after a cluster run, so the
+    points do not follow the fur; the face moves underneath them.
+
+    Parameters
+    ----------
+    session_folder : str
+        Session folder holding cam1-*.avi and facerhythm/.
+    factor : int
+        Factor to highlight (0-based, as in the notebook figures).
+    trial_number : int, optional
+        Start the clip `pre_s` seconds before the cue of this trial
+        (`TrialNumber` in trial_frames.csv).
+    start_s : float, optional
+        Start time in seconds of video. Used if `trial_number` is None.
+        Default: `pre_s` before the first cue in the analysed part of the video.
+    duration_s : float
+        Length of the clip in seconds of video.
+    playback_fps, speed : float
+        Approximate output frame rate, and playback speed (1.0 = real time;
+        0.25 = 4x slower). The frame rate is adjusted slightly so the speed is exact.
+    output_path : str, optional
+        Default <project>/visualizations/factor<k>_<start>s.mp4
+
+    Returns the path of the written mp4. Needs ffmpeg on the PATH.
+    """
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    files = find_session_files(session_folder)
+    project_folder = project_folder or files['project']
+    res = load_facerhythm_results(project_folder)
+    info = get_video_info(files['video'])
+    fps, width, height = info['fps'], info['width'], info['height']
+    rank = res['temporal'].shape[1]
+    if not 0 <= factor < rank:
+        raise ValueError(f'factor must be 0..{rank - 1}')
+
+    trials = None
+    path_trials = os.path.join(project_folder, 'trial_frames.csv')
+    if os.path.isfile(path_trials):
+        trials = pd.read_csv(path_trials)
+        trials = trials[trials['cue_frame'] >= 0]
+
+    # ---- clip window, in video frames ----
+    first_bin, last_bin = int(res['frames'][0]), int(res['frames'][-1])
+    if trial_number is not None:
+        if trials is None:
+            raise ValueError('trial_number needs trial_frames.csv')
+        row = trials[trials['TrialNumber'] == trial_number]
+        if row.empty:
+            raise ValueError(f'Trial {trial_number} not found (or its cue is outside the video).')
+        start_frame = int(row['cue_frame'].iloc[0] - pre_s * fps)
+    elif start_s is not None:
+        start_frame = int(round(start_s * fps))
+    elif trials is not None and (trials['cue_frame'] > first_bin + pre_s * fps).any():
+        cue = trials.loc[trials['cue_frame'] > first_bin + pre_s * fps, 'cue_frame'].iloc[0]
+        start_frame = int(cue - pre_s * fps)
+    else:
+        start_frame = first_bin
+    start_frame = int(np.clip(start_frame, 0, max(0, info['n_frames'] - 2)))
+    n_clip = int(min(round(duration_s * fps), info['n_frames'] - start_frame))
+    step = max(1, int(round(fps * speed / playback_fps)))
+    out_fps = fps * speed / step      # exact, so the clip plays at `speed`
+    clip_t = np.arange(n_clip) / fps                      # seconds from clip start
+
+    # ---- factor time courses over the clip, z-scored over the session ----
+    temporal = res['temporal']
+    z = (temporal - temporal.mean(0)) / (temporal.std(0) + 1e-12)
+    clip_frames = start_frame + np.arange(n_clip)
+    z_clip = np.column_stack([np.interp(clip_frames, res['frames'], z[:, k],
+                                        left=np.nan, right=np.nan) for k in range(rank)])
+    # 0..1 activity of the highlighted factor: 5th to 99.5th percentile of the session
+    lo, hi = np.percentile(temporal[:, factor], [5, 99.5])
+    activity = np.clip((np.interp(clip_frames, res['frames'], temporal[:, factor]) - lo)
+                       / (hi - lo + 1e-12), 0, 1)
+
+    n_points = res['point_positions'].shape[0]
+    loading = np.hypot(res['spatial'][:n_points, factor], res['spatial'][n_points:, factor])
+    loading = loading / (loading.max() + 1e-12)
+    xy = res['point_positions']
+
+    # ---- figure ----
+    colors = {'clamp': '#D55E00', 'unclamp': '#0072B2'}
+    fig = plt.figure(figsize=(12.8, 6.0), dpi=100, facecolor='white')
+    grid = fig.add_gridspec(1, 2, width_ratios=[1, 1.25], left=0.01, right=0.985,
+                            bottom=0.12, top=0.90, wspace=0.17)
+    ax_face = fig.add_subplot(grid[0])
+    ax_trace = fig.add_subplot(grid[1])
+
+    image = ax_face.imshow(np.zeros((height, width), np.uint8), cmap='gray', vmin=0, vmax=255)
+    cmap = matplotlib.colormaps['inferno']
+    order = np.argsort(loading)                           # strongest points drawn last
+    points = ax_face.scatter(xy[order, 0], xy[order, 1], s=2 + 26 * loading[order] ** 2,
+                             c=np.zeros(n_points), cmap=cmap, vmin=0, vmax=1,
+                             linewidths=0, alpha=0.85)
+    ax_face.set_axis_off()
+    title = ax_face.set_title('', fontsize=11, loc='left')
+
+    spacing = 5.0                                         # z units between stacked traces
+    for k in range(rank):
+        chosen = k == factor
+        ax_trace.plot(clip_t, z_clip[:, k] - spacing * k, lw=1.6 if chosen else 0.7,
+                      color='#CC3311' if chosen else '0.55', zorder=3 if chosen else 2)
+    ax_trace.set_yticks([-spacing * k for k in range(rank)])
+    ax_trace.set_yticklabels([f'factor {k}' for k in range(rank)], fontsize=8)
+    ax_trace.get_yticklabels()[factor].set_color('#CC3311')
+    ax_trace.get_yticklabels()[factor].set_fontweight('bold')
+    ax_trace.set_ylim(-spacing * (rank - 1) - spacing, spacing * 1.6)
+    ax_trace.set_xlim(0, n_clip / fps)
+    ax_trace.set_xlabel('time in clip (s)', fontsize=9)
+    ax_trace.tick_params(axis='x', labelsize=8, width=0.8, length=3)
+    ax_trace.tick_params(axis='y', width=0, length=0, pad=4)
+    for side in ('top', 'right', 'left'):
+        ax_trace.spines[side].set_visible(False)
+    ax_trace.spines['bottom'].set_linewidth(0.8)
+
+    if trials is not None:
+        end_frame = start_frame + n_clip
+        inside = trials[(trials['cue_frame'] >= start_frame) & (trials['cue_frame'] < end_frame)]
+        for _, tr in inside.iterrows():
+            color = colors.get(tr['trial_type'], '0.3')
+            t_cue = (tr['cue_frame'] - start_frame) / fps
+            ax_trace.axvline(t_cue, color=color, lw=1.0, ls='--', zorder=1)
+            ax_trace.text(t_cue, spacing * 1.55, f" {tr['trial_type']} #{int(tr['TrialNumber'])}",
+                          color=color, fontsize=8, va='top', ha='left', clip_on=True)
+            if start_frame <= tr['outcome_frame'] < end_frame:
+                ax_trace.axvline((tr['outcome_frame'] - start_frame) / fps, color=color,
+                                 lw=1.0, ls=':', zorder=1)
+        ax_trace.set_title('dashed: cue    dotted: outcome', fontsize=9, loc='right', color='0.3')
+    cursor = ax_trace.axvline(0, color='k', lw=1.2, zorder=4)
+
+    # ---- output ----
+    if output_path is None:
+        out_dir = os.path.join(project_folder, 'visualizations')
+        os.makedirs(out_dir, exist_ok=True)
+        output_path = os.path.join(out_dir, f'factor{factor}_{start_frame / fps:.0f}s.mp4')
+    fig.canvas.draw()
+    out_w, out_h = fig.canvas.get_width_height()
+    writer = subprocess.Popen(
+        ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba',
+         '-s', f'{out_w}x{out_h}', '-r', f'{out_fps:.4f}', '-i', '-',
+         '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+         '-crf', '20', output_path], stdin=subprocess.PIPE)
+
+    lut = (255 * (np.arange(256) / 255.0) ** gamma).astype(np.uint8)   # brighten for display
+    session = os.path.basename(os.path.normpath(session_folder))
+    n_written = 0
+    try:
+        frames = _read_gray_frames(files['video'], start_frame, n_clip, fps, width, height)
+        for i, frame in enumerate(frames):
+            if i % step:
+                continue
+            image.set_data(lut[frame])
+            points.set_array((activity[i] * loading)[order])
+            cursor.set_xdata([clip_t[i], clip_t[i]])
+            title.set_text(f'{session}   factor {factor}   video {(start_frame + i) / fps:7.2f} s')
+            fig.canvas.draw()
+            writer.stdin.write(np.asarray(fig.canvas.buffer_rgba()).tobytes())
+            n_written += 1
+    finally:
+        writer.stdin.close()
+        writer.wait()
+        plt.close(fig)
+    if n_written == 0:
+        raise RuntimeError('No frame could be read from the video for this window.')
+    return output_path
