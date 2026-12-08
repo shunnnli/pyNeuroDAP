@@ -288,3 +288,30 @@ camera kept writing for about 7 s after the timestamps stopped).
   difference. Check brightness by trial type before trusting any result.
 - Sessions without `sync_` / `behavior_` files (e.g. 20261123-SL493,
   20261125-SL493) need the MATLAB pipeline first.
+
+## Matching factors across sessions (03_match_factors.ipynb)
+
+Each session's TCA is fit on its own, so factors are paired up afterwards
+(`frh.load_factor_sets`, `frh.match_factors` in `pyNeuroDAP/facerhythm.py`):
+
+- Factors go onto the shared point grid via `point_grid.npz` (`grid_index`);
+  points a session lost off-screen are NaN and left out of every comparison.
+- Similarity of two factors = cosine of their face maps (x and y loadings,
+  over the points both have) x (1 + r) / 2, r = correlation of log spectra.
+  A plain cosine of the spectra was ~0.95 for almost any pair; with it, ~25%
+  of factors changed group when matching started from another session. With
+  the log-spectrum correlation, ~5% did.
+- Consensus: start from the medoid session, Hungarian-match every session's
+  12 factors to 12 templates, average, repeat until nothing changes
+  (14 passes for 257 sessions; ~2 min plus ~1 min to load over the network).
+- Synthetic check (real factors shuffled, lognormal noise, up to 30% of the
+  face removed): 99-100% assigned correctly.
+- Result on all 257 sessions (Dec 7): 10 of 12 templates are stable (>0.87).
+  Templates 5 (6.5 Hz) and 7 (60 Hz) are not (~0.57): both peak near lick
+  rate, load on the same area and have the same post-reward time course, so
+  they look like one licking movement that some sessions split in two.
+  Template 9 (around the eye) is found well only in M431, M445, SL479, SL481.
+  Templates 1 and 10 load mostly at the rim of the tracked region and 3 is
+  broadband up to 60 Hz: possibly tracking artifacts.
+- Output: `factor_matching/factor_matching.csv` (one row per session factor,
+  with similarity and runner-up) and `factor_templates.npz`.

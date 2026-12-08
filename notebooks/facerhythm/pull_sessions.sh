@@ -113,10 +113,23 @@ submit_session() {
      && squeue -h -j "$(cat "$dir/facerhythm/submitted_job")" 2>/dev/null | grep -q .; then
     echo "job $(cat "$dir/facerhythm/submitted_job") already in queue"; return 0
   fi
-  job=$(cd "$here" && sbatch --parsable --job-name="fr-${name:0:20}" --mail-type=FAIL \
-          --export=ALL,FR_CLEANUP=$cleanup run_facerhythm.sbatch "$dir") || return 1
+  # Memory: the spectrogram step needs about 5x the spectrogram's size, which
+  # grows with video length. 128 GB covers videos up to ~17 GB; longer ones
+  # (they were killed with OUT_OF_MEMORY at 128 GB) get 12 GB per GB of video,
+  # up to 240 GB, the most the kempner partition allows per GPU.
+  local video_gb mem=128 extra=() note=''
+  video_gb=$(du -cm "$dir"/cam1-*.avi 2>/dev/null | tail -1 | awk '{print int($1 / 1024)}')
+  if [ "${video_gb:-0}" -ge 18 ]; then mem=$((video_gb * 12)); [ "$mem" -gt 240 ] && mem=240; note=", ${mem} GB memory"; fi
+  # A previous job that got as far as the spectrograms has its point tracking
+  # saved: start from there instead of tracking again (the slowest step).
+  if [ -s "$dir/facerhythm/analysis_files/PointTracker.h5" ] \
+     && grep -qs 'Computing spectrograms' "$dir"/facerhythm/slurm_logs/*.err; then
+    extra=(--steps VQT TCA); note="$note, reusing saved point tracking"
+  fi
+  job=$(cd "$here" && sbatch --parsable --job-name="fr-${name:0:20}" --mail-type=FAIL --mem="${mem}G" \
+          --export=ALL,FR_CLEANUP=$cleanup run_facerhythm.sbatch "$dir" ${extra[@]+"${extra[@]}"}) || return 1
   echo "$job" > "$dir/facerhythm/submitted_job"
-  echo "job $job submitted"
+  echo "job $job submitted$note"
 }
 
 list="$here/prepared_sessions.txt"

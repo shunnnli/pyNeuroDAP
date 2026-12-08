@@ -16,7 +16,9 @@
 # Run Face Rhythm on one staged session.
 #
 # Usage (from the folder holding this file and run_facerhythm.py):
-#   sbatch run_facerhythm.sbatch /path/to/staged_session
+#   sbatch run_facerhythm.sbatch /path/to/staged_session [run_facerhythm.py options]
+#   e.g. a long video that ran out of memory after point tracking finished:
+#   sbatch --mem=320G run_facerhythm.sbatch /path/to/staged_session --steps VQT TCA
 #
 # The staged session folder must hold what 00_prepare_inputs.ipynb wrote plus
 # the video:
@@ -49,7 +51,7 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # Without set -e here, so the logs are moved even when the run fails
 set +e
-python "$script_dir/run_facerhythm.py" --session_dir "$session_dir"
+python "$script_dir/run_facerhythm.py" --session_dir "$session_dir" "${@:2}"
 status=$?
 set -e
 

@@ -743,3 +743,343 @@ def make_factor_video(session_folder, factor, trial_number=None, start_s=None,
     if n_written == 0:
         raise RuntimeError('No frame could be read from the video for this window.')
     return output_path
+
+
+# ----------------------------------------------------------------------------
+# Matching factors across sessions
+# ----------------------------------------------------------------------------
+#
+# Each session's TCA is fit on its own, so factor k in one session has no
+# relation to factor k in another. The matching below pairs them up:
+#
+# 1. Every factor is put on the shared point grid (point_grid.npz:
+#    grid_index[i] is the grid point tracked as session point i). Points a
+#    session does not have are NaN.
+# 2. Two factors are compared by the cosine similarity of their face maps
+#    (x and y loadings, over the grid points both sessions have; loadings are
+#    non-negative, so it lies in [0, 1]) times the similarity of the shape of
+#    their frequency profiles: (1 + r) / 2, r = correlation of log power across
+#    frequencies. The product is high only when a factor moves the same part
+#    of the face at the same frequencies. (A plain cosine of the profiles is
+#    ~0.95 for almost any pair, because all profiles are broad; with it, a
+#    fifth of the factors changed group when matching started from another
+#    session. With the log-shape correlation, 5% did.)
+# 3. Consensus matching: start from the session whose factors match all other
+#    sessions best (the medoid). Match every session's factors one-to-one to
+#    the current templates (Hungarian algorithm), average the matched factors
+#    into new templates, and repeat until no assignment changes.
+#
+# The x / y loadings are in each session's own pixel axes. Faces are rotated
+# by at most ~9 degrees between sessions, which moves under 3% of a factor's
+# weight between x and y, so this is not corrected.
+
+def animal_from_session(session):
+    """'20260725-M445-CueDelay3_g0' -> 'M445'."""
+    parts = os.path.basename(os.path.normpath(session)).split('-')
+    return parts[1] if len(parts) > 1 else parts[0]
+
+
+def load_factor_sets(session_folders, project_folder=PROJECT_FOLDER):
+    """
+    Load the factors of many sessions onto the shared point grid.
+
+    session_folders: session folders, each holding
+        <project_folder>/facerhythm_results.npz and point_grid.npz.
+
+    Returns a dict:
+        sessions   list of session names
+        animals    list of animal names
+        grid       (n_grid, 2) grid point positions in face-baseline px
+        in_view    (S, n_grid) bool, which grid points each session tracked
+        spatial    (S, n_grid, 2, rank) face maps (x, y), NaN where not tracked,
+                   each factor scaled to unit length over its tracked points
+        spectral   (S, n_freqs, rank) frequency profiles, unit length
+        temporal   list of (n_bins, rank) time courses, carrying the scale
+                   removed from the other two
+        frames     list of (n_bins,) video frame of each time bin
+        fs         (S,) video frame rate
+        freqs      (n_freqs,) Hz
+        folders    list of session folders
+    """
+    session_folders = list(session_folders)
+    if not session_folders:
+        raise ValueError('No session folders given. If they are on Neurobio, check that '
+                         'the drive is mounted (Finder > Go > Connect to Server).')
+    sessions, animals, folders = [], [], []
+    spatial, spectral, temporal, frames, fs, in_view = [], [], [], [], [], []
+    grid = freqs = None
+    for folder in session_folders:
+        project = os.path.join(folder, project_folder)
+        res = load_facerhythm_results(project)
+        with np.load(os.path.join(project, 'point_grid.npz')) as g:
+            session_grid, grid_index = g['grid'], g['grid_index']
+        if grid is None:
+            grid, freqs = session_grid, res['freqs']
+        elif session_grid.shape != grid.shape or not np.allclose(session_grid, grid):
+            raise ValueError(f'{folder}: its point grid differs from the first session; '
+                             'all sessions must be prepared with the same face baseline')
+        elif not np.allclose(res['freqs'], freqs):
+            raise ValueError(f'{folder}: its frequencies differ from the first session')
+
+        n_points, rank = res['point_positions'].shape[0], res['temporal'].shape[1]
+        if len(grid_index) != n_points:
+            raise ValueError(f'{folder}: {n_points} tracked points but point_grid.npz '
+                             f'lists {len(grid_index)}')
+        maps = np.full((len(grid), 2, rank), np.nan, np.float32)
+        maps[grid_index, 0] = res['spatial'][:n_points]
+        maps[grid_index, 1] = res['spatial'][n_points:]
+        spatial_norm = np.sqrt(np.nansum(maps ** 2, axis=(0, 1)))
+        spectral_norm = np.linalg.norm(res['spectral'], axis=0)
+        scale = np.where(spatial_norm * spectral_norm > 0, spatial_norm * spectral_norm, 1)
+
+        sessions.append(os.path.basename(os.path.normpath(folder)))
+        animals.append(animal_from_session(folder))
+        folders.append(folder)
+        spatial.append(maps / np.where(spatial_norm > 0, spatial_norm, 1))
+        spectral.append(res['spectral'] / np.where(spectral_norm > 0, spectral_norm, 1))
+        temporal.append(res['temporal'] * scale)
+        frames.append(res['frames'])
+        fs.append(res['fs'])
+        seen = np.zeros(len(grid), bool)
+        seen[grid_index] = True
+        in_view.append(seen)
+
+    ranks = {s.shape[-1] for s in spatial}
+    if len(ranks) != 1:
+        raise ValueError(f'sessions have different numbers of factors: {sorted(ranks)}')
+    return {
+        'sessions': sessions, 'animals': animals, 'folders': folders,
+        'grid': grid, 'freqs': freqs, 'in_view': np.array(in_view),
+        'spatial': np.array(spatial), 'spectral': np.array(spectral),
+        'temporal': temporal, 'frames': frames, 'fs': np.array(fs),
+    }
+
+
+def _flat_maps(spatial):
+    """(n_grid, 2, k) with NaN -> zero-filled (2 * n_grid, k) and its mask (2 * n_grid,)."""
+    flat = spatial.reshape(-1, spatial.shape[-1])
+    mask = np.isfinite(flat).all(axis=1)
+    return np.where(mask[:, None], flat, 0.0), mask.astype(float)
+
+
+def factor_similarity(spatial_a, spectral_a, spatial_b, spectral_b):
+    """
+    Similarity of every factor of A with every factor of B.
+
+    spatial_*: (n_grid, 2, k) face maps, NaN where a point was not tracked
+    spectral_*: (n_freqs, k) frequency profiles
+
+    Returns (similarity, spatial_cos, spectral_sim), each (k_a, k_b).
+    The face maps are compared only over grid points both have.
+    """
+    a, mask_a = _flat_maps(spatial_a)
+    b, mask_b = _flat_maps(spatial_b)
+    norm_a = np.sqrt((a ** 2).T @ mask_b)                 # A's length on B's points
+    norm_b = np.sqrt((b ** 2).T @ mask_a)
+    spatial_cos = (a.T @ b) / (norm_a[:, None] * norm_b[None, :] + 1e-12)
+    spectral_sim = (1 + _log_shape(spectral_a).T @ _log_shape(spectral_b)) / 2
+    return spatial_cos * spectral_sim, spatial_cos, spectral_sim
+
+
+def _log_shape(spectral):
+    """(n_freqs, ...) profiles -> log power, centred and scaled so that a dot product is a correlation."""
+    x = np.log(np.maximum(spectral, 0) + 1e-6)
+    x = x - x.mean(axis=0, keepdims=True)
+    return x / (np.sqrt((x ** 2).sum(axis=0, keepdims=True)) + 1e-12)
+
+
+def session_similarity(factor_sets, verbose=True):
+    """
+    (S, S) mean similarity of the best one-to-one pairing of two sessions' factors.
+    Used to pick the starting session; also shows which sessions resemble each other.
+    """
+    from scipy.optimize import linear_sum_assignment
+
+    spatial, spectral = factor_sets['spatial'], factor_sets['spectral']
+    n_sessions, rank = spatial.shape[0], spatial.shape[-1]
+    flat = np.array([_flat_maps(s)[0] for s in spatial])          # (S, P, k)
+    masks = np.array([_flat_maps(s)[1] for s in spatial])         # (S, P)
+    spec = _log_shape(spectral.transpose(1, 0, 2)).transpose(1, 0, 2)    # (S, F, k)
+    out = np.eye(n_sessions)
+    for i in range(n_sessions):
+        if verbose and i % 50 == 0:
+            print(f'  comparing sessions: {i} of {n_sessions}', flush=True)
+        j = np.arange(i + 1, n_sessions)
+        if not len(j):
+            continue
+        dot = np.einsum('pk,spl->skl', flat[i], flat[j])
+        norm_i = np.sqrt(np.einsum('pk,sp->sk', flat[i] ** 2, masks[j]))
+        norm_j = np.sqrt(np.einsum('spl,p->sl', flat[j] ** 2, masks[i]))
+        sim = dot / (norm_i[:, :, None] * norm_j[:, None, :] + 1e-12)
+        sim *= (1 + np.einsum('fk,sfl->skl', spec[i], spec[j])) / 2
+        for n, jj in enumerate(j):
+            rows, cols = linear_sum_assignment(-sim[n])
+            out[i, jj] = out[jj, i] = sim[n][rows, cols].mean()
+    return out
+
+
+def match_factors(factor_sets, start_session=None, max_iter=50, similarity=None, verbose=True):
+    """
+    Match every session's factors to a common set of templates.
+
+    factor_sets: from load_factor_sets
+    start_session: index or name of the session whose factors are the first
+        templates (default: the medoid, the session with the highest mean
+        similarity to all others)
+    similarity: optional (S, S) from session_similarity, to skip recomputing it
+
+    Returns (matching, templates):
+        matching: DataFrame, one row per session factor: session, animal,
+            factor (index in the session), template, similarity, spatial_sim,
+            spectral_sim, runner_up (similarity to the best other template)
+        templates: dict with spatial (n_grid, 2, k) mean face maps, spectral
+            (n_freqs, k), spatial_spread / spectral_spread (std across
+            sessions), consistency (k,) mean similarity of the matched
+            factors, grid, freqs, start_session, n_iter, similarity (S, S).
+            Templates are numbered from most to least consistent.
+    """
+    from scipy.optimize import linear_sum_assignment
+
+    spatial, spectral = factor_sets['spatial'], factor_sets['spectral']
+    sessions = factor_sets['sessions']
+    n_sessions, rank = spatial.shape[0], spatial.shape[-1]
+
+    if start_session is None:
+        if similarity is None:
+            similarity = session_similarity(factor_sets, verbose=verbose)
+        start = int(np.argmax((similarity.sum(1) - 1) / max(n_sessions - 1, 1)))
+    else:
+        start = sessions.index(start_session) if isinstance(start_session, str) else int(start_session)
+    if verbose:
+        print(f'Starting templates: {sessions[start]}')
+
+    t_spatial, t_spectral = spatial[start].copy(), spectral[start].copy()
+    assignment = None
+    for n_iter in range(1, max_iter + 1):
+        new = np.zeros((n_sessions, rank), int)              # new[s, factor] = template
+        for s in range(n_sessions):
+            sim = factor_similarity(spatial[s], spectral[s], t_spatial, t_spectral)[0]
+            rows, cols = linear_sum_assignment(-sim)
+            new[s, rows] = cols
+        # Templates = mean of the matched factors, rescaled to unit length
+        order = np.argsort(new, axis=1)                      # order[s, t] = factor matched to t
+        matched = np.take_along_axis(spatial, order[:, None, None, :], axis=3)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)  # grid points no session tracked
+            t_spatial = np.nanmean(matched, axis=0)
+        t_spatial /= np.sqrt(np.nansum(t_spatial ** 2, axis=(0, 1))) + 1e-12
+        t_spectral = np.take_along_axis(spectral, order[:, None, :], axis=2).mean(0)
+        t_spectral /= np.linalg.norm(t_spectral, axis=0) + 1e-12
+        changed = n_sessions * rank if assignment is None else int((new != assignment).sum())
+        assignment = new
+        if verbose:
+            print(f'  pass {n_iter}: {changed} assignments changed', flush=True)
+        if changed == 0:
+            break
+    else:
+        warnings.warn(f'matching did not settle in {max_iter} passes')
+
+    rows = []
+    for s in range(n_sessions):
+        sim, sp, sc = factor_similarity(spatial[s], spectral[s], t_spatial, t_spectral)
+        for k in range(rank):
+            t = assignment[s, k]
+            rows.append({'session': sessions[s], 'animal': factor_sets['animals'][s],
+                         'factor': k, 'template': t, 'similarity': sim[k, t],
+                         'spatial_sim': sp[k, t], 'spectral_sim': sc[k, t],
+                         'runner_up': np.delete(sim[k], t).max()})
+    matching = pd.DataFrame(rows)
+
+    # Number templates from most to least consistent
+    consistency = matching.groupby('template')['similarity'].mean().reindex(range(rank)).to_numpy()
+    rank_order = np.argsort(-consistency)
+    renumber = np.empty(rank, int)
+    renumber[rank_order] = np.arange(rank)
+    matching['template'] = renumber[matching['template']]
+    order = np.argsort(assignment, axis=1)[:, rank_order]
+    matched_spatial = np.take_along_axis(spatial, order[:, None, None, :], axis=3)
+    matched_spectral = np.take_along_axis(spectral, order[:, None, :], axis=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        spatial_spread = np.nanstd(matched_spatial, axis=0)
+    templates = {
+        'spatial': t_spatial[..., rank_order], 'spectral': t_spectral[:, rank_order],
+        'spatial_spread': spatial_spread, 'spectral_spread': matched_spectral.std(0),
+        'consistency': consistency[rank_order], 'grid': factor_sets['grid'],
+        'freqs': factor_sets['freqs'], 'start_session': sessions[start],
+        'n_iter': n_iter, 'similarity': similarity,
+    }
+    return matching, templates
+
+
+def matching_stability(factor_sets, matching, templates, n_starts=3, verbose=True):
+    """
+    How much the grouping depends on the starting session.
+
+    Reruns match_factors from n_starts other sessions (spread over the
+    similarity ranking) and returns a Series: for each template, the share of
+    its factors that stay together in the other runs (mean over runs). Near 1
+    = a well-defined group; low = its members get mixed with other groups.
+    """
+    similarity = templates['similarity']
+    ranked = np.argsort(-(similarity.sum(1)))
+    picks = ranked[np.linspace(1, len(ranked) - 1, n_starts).astype(int)]
+    base = matching.set_index(['session', 'factor'])['template']
+    shares = []
+    for start in picks:
+        if verbose:
+            print(f"  rerun from {factor_sets['sessions'][start]}", flush=True)
+        other, _ = match_factors(factor_sets, start_session=int(start), similarity=similarity,
+                                 verbose=False)
+        table = pd.crosstab(base, other.set_index(['session', 'factor'])['template'].reindex(base.index))
+        shares.append(table.max(axis=1) / table.sum(axis=1))
+    return pd.concat(shares, axis=1).mean(axis=1).rename('stability')
+
+
+def matched_temporal(factor_sets, matching, zscore=True):
+    """
+    Each session's time courses reordered to template order.
+
+    Returns a list of (n_bins, n_templates) arrays: column t is the session
+    factor matched to template t. With zscore, each column is z-scored over
+    the session (removes the per-session scale, which depends on face size
+    and video brightness).
+    """
+    out = []
+    for s, session in enumerate(factor_sets['sessions']):
+        rows = matching[matching['session'] == session].sort_values('template')
+        x = factor_sets['temporal'][s][:, rows['factor'].to_numpy()].astype(float)
+        if zscore:
+            x = (x - x.mean(0)) / (x.std(0) + 1e-12)
+        out.append(x)
+    return out
+
+
+def save_matching(folder, matching, templates):
+    """Write factor_matching.csv and factor_templates.npz to folder."""
+    os.makedirs(folder, exist_ok=True)
+    matching.to_csv(os.path.join(folder, 'factor_matching.csv'), index=False)
+    np.savez(os.path.join(folder, 'factor_templates.npz'),
+             **{k: np.asarray(v) for k, v in templates.items() if v is not None})
+
+
+def load_matching(folder):
+    """Read what save_matching wrote: (matching, templates)."""
+    matching = pd.read_csv(os.path.join(folder, 'factor_matching.csv'))
+    with np.load(os.path.join(folder, 'factor_templates.npz')) as f:
+        templates = {k: f[k] for k in f.files}
+    templates['start_session'] = str(templates['start_session'])
+    return matching, templates
+
+
+def plot_face_map(ax, grid, values, cmap='viridis', size=14):
+    """Scatter one value per grid point on the face (NaN points are skipped)."""
+    values = np.asarray(values, float)
+    ok = np.isfinite(values)
+    scaled = values / (np.nanmax(values) + 1e-12)
+    ax.scatter(grid[ok, 0], grid[ok, 1], s=1 + size * scaled[ok], c=scaled[ok],
+               cmap=cmap, vmin=0, vmax=1, linewidths=0)
+    ax.invert_yaxis()
+    ax.set_aspect('equal')
+    ax.set_xticks([])
+    ax.set_yticks([])
