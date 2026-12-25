@@ -1055,6 +1055,36 @@ def matched_temporal(factor_sets, matching, zscore=True):
     return out
 
 
+def factors_in_template_order(factor_sets, matching, session):
+    """
+    One session's factors reordered so that column t is the factor matched to
+    template t. Returns (spatial (n_grid, 2, k), spectral (n_freqs, k)).
+    """
+    s = factor_sets['sessions'].index(session)
+    order = (matching[matching['session'] == session]
+             .sort_values('template')['factor'].to_numpy())
+    return factor_sets['spatial'][s][..., order], factor_sets['spectral'][s][:, order]
+
+
+def animal_mean_factors(factor_sets, matching, animal):
+    """
+    The average factor of one animal for every template (mean over its
+    sessions, in template order, rescaled to unit length).
+    Returns (spatial (n_grid, 2, k), spectral (n_freqs, k)).
+    """
+    sessions = [s for s, a in zip(factor_sets['sessions'], factor_sets['animals']) if a == animal]
+    if not sessions:
+        raise ValueError(f'no session of {animal}')
+    pairs = [factors_in_template_order(factor_sets, matching, s) for s in sessions]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)     # grid points the animal never had
+        spatial = np.nanmean([p[0] for p in pairs], axis=0)
+    spatial /= np.sqrt(np.nansum(spatial ** 2, axis=(0, 1))) + 1e-12
+    spectral = np.mean([p[1] for p in pairs], axis=0)
+    spectral /= np.linalg.norm(spectral, axis=0) + 1e-12
+    return spatial, spectral
+
+
 def save_matching(folder, matching, templates):
     """Write factor_matching.csv and factor_templates.npz to folder."""
     os.makedirs(folder, exist_ok=True)

@@ -1,0 +1,59 @@
+# EP→LHb sign and dopamine
+
+These four executed notebooks use the [study design](../../docs/ep_lhb_analysis_plan.md). Each Markdown section states a hypothesis, prediction and readout. The results are exploratory. The terminal observations are cross-sectional.
+
+## Results worth inspecting
+
+| Notebook | Main observation | Qualification |
+|---|---|---|
+| [A · DA trajectories](../../notebooks/EP_LHb_A_trajectory.ipynb) | In 34 mice, adding the average trend over MATLAB offsets 15–40 lowers held-out SI error from 0.301 to 0.270. Stable mice contribute 82 cells with mean SI 0.037, compared with 0.050 in 28 random-control cells. | Including contingency, reversal and their interaction changes the baseline MAE to 0.251. Adding the MATLAB trend gives 0.263. No temporal association survives the whole-cell window search. |
+| [B · Hotspot strength](../../notebooks/EP_LHb_B_hotspots.ipynb) | Intermediate inputs have the lowest held-out slope error (0.0375). | Strong and intermediate slope correlations are .758 and .745, both with Holm p = .090 across six comparisons. |
+| [C · Fixed signs](../../notebooks/EP_LHb_C_fixed_sign.ipynb) | Reward minus punishment inhibitory fraction is +13.3 percentage points when averaging cells within mouse, compared with −8.0 points pooling hotspots. | The mouse-bootstrap interval for the signed difference includes zero. Allowing ambiguous split signs reduces the conditional minimum switching fraction to zero even before allowing missing inputs. |
+| [D · H6 outcome feedback](../../notebooks/EP_LHb_H6_outcome_feedback.ipynb) | Of 10,596 candidate EP-only intervals, 9,416 have complete classified histories. DA change averages −0.253 when puff deliveries outnumber omissions and −0.004 when water deliveries predominate. | Few intervals have more omissions. Matching cue order, session and previous outcome gives uncertain omission effects. In 7,481 adjacent delivered-outcome pairs from 41 mice, feedback reduces held-out error from 1.228 to 1.222. |
+
+Across 112 session boundaries from 29 mice, the prior terminal response modestly improves first-five forecasts. Only four boundaries lead from punishment to reward. The middle slope cluster is a descriptive stability criterion. Overlap with random controls cannot establish equivalence or a return to baseline.
+
+SL468 and CM023 have old-direction DA in both sessions and new-direction DMD balance. SL468 has four sites on one cell. CM023 depends on the DA measure. CM030 and CM028 show the opposite pattern by signed peak. CM028 retains negative baseline-relative DA. Terminal snapshots leave the order of changes unresolved.
+
+### Reading the updated plots
+
+- **A4–6.** OLS is the main prediction model with ridge as a sensitivity check. A5 rebuilds matched pairs for each slope definition. A6 uses the original MATLAB plotScatterBar on total peak magnitude. Stable cells average 560 pA and random cells 630 pA. Whiskers describe cell variation around the mean. The notebook separately reports mouse-bootstrap intervals.
+- **A7.** The DMD terminal heatmaps vary window length at the endpoint and use Holm correction across 440 decile tests. A7f compares available and fixed cohorts for the three strength groups. A7g maps end offsets and deciles separately for 10- and 20-trial windows.
+- **A8.** Run 1,000 seeded random repeat partitions per stimulation level using the retained waveform cache. The heatmap reports the percentage of splits with new-direction bias in each band for ten mice. All ten have paired DA. Of six retaining old DA polarity, CM023 and SL468 favor the new task on at least 95% of splits in every band. The companion plots use mean signed contributions across splits.
+- **B3–4.** Rank absolute contribution within each cell. Strong covers the top 20%, intermediate the 40th–60th percentiles and weak the bottom 20%. Fractional rank overlap handles sparse cells. The two gaps remain in the total absolute current. B3a uses peak SI. For paired DA analyses rank and score on opposite sweep halves. B4e predicts DA with OLS and B4f reports exact rank tests.
+
+## How the files fit together
+
+- Whole-cell peak magnitudes use the same NeuroDAP `getCellStats` and `changeIncluded` convention as [Shun_figure_patch.m](../../../NeuroDAP/Paper/Shun_figure_patch.m). `getAmplitude` picks the signed extremum with largest absolute value. Every performing-trial amplitude was verified against the DAtrend archive. A separate comparison removes SL253 and SL254, whose Stim labels conflict with the cue flags. The Analyze flag is retained for audit. No slice is moved to an earlier training prefix.
+- The inventory uses both summary and recording folders, including Other opsins and Other recordings. It joins combined-file session labels to recording names and uses acquisition timestamps to order same-day sessions when available. Unknown tasks stay unknown. The nominal reversal list follows the paper. SL044 has unresolved day codes and SL253 has a previous random session in the inventory. Recording minutes are an exposure proxy. Cell-specific recording delay was unavailable.
+- The DMD extraction reuses selected code cells by stable ID from the trusted [source notebook](../../notebooks/Shun_dmd_analysis.ipynb). Nominal −35 mV only. Sweep QC uses the smaller of fitted and header Rs ≤30 MΩ and two initial sweeps. The later evoked filter uses the source charge criterion, followed by depth ≥2. B3a uses the source peak sign option. Other sign profiles use the configured AUC ratio. Contribution uses net peaks. The updated retained sample has 2–10 sweeps per site across 2,021 hotspots, 47 cells and 15 mice. Reward contributes 574 sites, punishment 375 and random controls 1,072. CM028 contributes 203 reward sites and 40 patch-day EP-only trials. The DMD group comparison and paired analyses use ten nonrandom mice. The source excludes SL448, SL469 lacks an analyzed DMD table and SL458 has no retained hotspot. B3b and B3c use the source hotspot_sign over 5–50 ms. B3a computes the peak index over 0–50 ms. B4 uses odd/even repeat splits.
+- Search attempts are unique illuminated coordinates per acquisition search and depth. Repeated visits count once, including those with no online positive. The 19,048 attempts represent adaptive maps. They are not independent synapses. Replay uses 55–100 ms control windows and observed waveforms, so it addresses offline detection conditional on acquisition. The pooled fixed-sign construction is a feasibility example. A calibrated joint generative model for hidden contacts and adaptive recruitment is still unidentified.
+- H6 uses the longitudinal combined archive, terminal combined archive, and paired DMD patch and immediately preceding sessions. It uses exact event labels, trial identifiers and cue clocks. Unresolved segments require at least two consistent matches to an independently labeled event. SL468 has 39 usable Stim-only traces and 40 labels. Its ordered traces enter A and B, with no inferred individual trial links for that segment. For CM023 the acquisition folder takes precedence over an abbreviated internal name.
+- Omissions were scheduled randomly in advance. The exported trials used here identify non-delivery via task flags, zero amount and absent physical event. Assignment itself is not separately verified. Missing scheduled times prevent an omission-aligned DA analysis. Delivered events use water and air-puff times from behavior MAT files and amplitudes from the corresponding event-aligned traces. The analysis keeps nonperforming trials wherever present. An acquisition export can already have removed trials.
+- The conservative H6 filter sets aside the paAIP2, LHbChR2 and LHbWiChR cohorts and SL448 based on folder labels or source exclusion. Actual manipulation status on every session remains unverified. An expanded comparison is included. SL064 P3 has opposite-valence outcomes on over 80% of EP trials and is excluded by a 20% session threshold. That threshold, the five-omission sensitivity, ranking splits and five-minute history scale are analyst choices. Estimates across small groups and numerous comparisons are descriptive.
+
+## Reproduce
+
+The notebooks can be viewed with their outputs or rerun from the local cache. The original project files and network data are read-only inputs. Generated exports, figures and cached copies use the git-ignored `Results/ep_lhb` directory, including large local map and waveform files. Use the Python environment with NumPy, SciPy, pandas ≥2.2, scikit-learn, h5py, Matplotlib, nbformat, nbclient, a python3 kernel and the repository dependencies. Run from the repository root. A6 requires the adjacent NeuroDAP checkout and uses MATLAB to regenerate its panel when inputs or plotting code change. Set MATLAB_BIN to the MATLAB executable if needed. The figure helpers use Matplotlib 3.7 or later.
+
+```sh
+python3 scripts/ep_lhb/run_notebooks.py
+python3 -m pytest -o addopts= -q tests/test_ep_lhb.py
+```
+
+To rebuild the exports on this Mac with the drive mounted, use the following order. The default root is `/Volumes/Neurobio/MICROSCOPE/Shun/Project valence`. Set EP_ROOT for an alternate mount. MATLAB reads the adjacent NeuroDAP checkout. The DMD source selects the newest results directory for each listed animal, so different versions of the source notebook or drive may change the cohort. Use a clean output directory for a different dataset. Staged MAT files are reused by filename and size.
+
+```sh
+export PYTHONPATH="$PWD:$PYTHONPATH"
+python3 scripts/ep_lhb/inventory.py
+/Applications/MATLAB_R2024b.app/bin/matlab -batch "addpath(fullfile(pwd,'scripts','ep_lhb'),fullfile(pwd,'..','NeuroDAP','Methods')); export_cells; export_trials('combined_animals*.mat'); export_trials('analysis_*.mat')"
+python3 scripts/ep_lhb/delivery.py
+python3 scripts/ep_lhb/dmd_source.py
+python3 scripts/ep_lhb/searches.py
+python3 scripts/ep_lhb/sites.py
+python3 scripts/ep_lhb/replay.py
+python3 scripts/ep_lhb/minis.py
+python3 scripts/ep_lhb/run_notebooks.py
+```
+
+The execution scripts use local pickle intermediates produced by the DMD source extraction. Use only this project's trusted inputs. The result tables include `whole_endpoints.csv`, `session_pairs.csv`, `A_paper_groups.csv`, `A_windows.csv`, `A_dmd_windows.csv`, `A_reversal.csv`, `B_range_tests.csv`, `B_cell_ranges.csv`, `B_signed_profiles.csv`, `B_rank_profiles.csv`, `B_removal.csv`, `B_range_predictions.csv`, `B_strength_profiles.csv`, `B_paired_tails.csv`, `D_intervals.csv`, `D_exact_histories.csv`, `dmd_cells.csv`, `sites.csv`, `search_yield.csv`, `conditional_switch.csv`, `H6_omission_mice.csv`, `H6_prediction_errors.csv` and `H6_terminal.csv`.
