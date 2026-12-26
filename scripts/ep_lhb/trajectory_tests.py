@@ -9,7 +9,7 @@ from sklearn.cluster import KMeans
 from analysis import OUT, SEED
 from hotspot_dynamics import holm, exact_rank_p, RANGES
 from sites import CELL, LEVEL
-from scatter_style import trend, grouped_trend, highlight
+from scatter_style import trend, highlight
 
 ORDER = ["random", "stable", "down", "up"]
 NAMES = ["Random", "Stable", "DA decrease", "DA increase"]
@@ -210,7 +210,6 @@ def envelope_panel(d):
     for ax,k,name,c in zip(axes.flat,ORDER,NAMES,COLORS):
         g=d[d.trajectory==k]
         ax.scatter(g.percent,g.peak_SI,s=8,color=c,alpha=.42,linewidths=0)
-        grouped_trend(ax,g,"percent","peak_SI","animal")
         for x,b in g.groupby("bin"):
             hist,_=np.histogram(b.peak_SI,bins=edges)
             w=4*hist/hist.max()

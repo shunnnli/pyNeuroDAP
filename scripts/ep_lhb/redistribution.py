@@ -7,7 +7,6 @@ import numpy as np
 import pandas as pd
 
 from analysis import OUT
-from scatter_style import plane_trend
 from hotspot_dynamics import holm
 from organization import BANDS, PALETTE, TITLE
 from sites import CELL
@@ -99,7 +98,6 @@ def geometry(a,m):
             panel.scatter(*ref,marker="+",s=100,color="k",zorder=5)
             panel.annotate("",center,ref,arrowprops=dict(arrowstyle="->",color="k",lw=1.4))
             panel.set(xscale="asinh",yscale="asinh",xlim=(-top,top),ylim=(0,top))
-            plane_trend(panel,v.mean_D,v.mean_S)
             panel.axvline(0,lw=.7,color=".65")
             for axis, ticks in [(panel.xaxis,[-100,-30,-10,-3,0,3,10,30,100]),
                                 (panel.yaxis,[0,1,3,10,30,100])]:

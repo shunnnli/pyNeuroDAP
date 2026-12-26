@@ -1,6 +1,6 @@
 # EP→LHb sign and dopamine
 
-These four executed notebooks use the [study design](../../docs/ep_lhb_analysis_plan.md). Each Markdown section states a hypothesis, prediction and readout. The results are exploratory. The terminal observations are cross-sectional.
+These five executed notebooks use the [study design](../../docs/ep_lhb_analysis_plan.md). Each Markdown section states a hypothesis, prediction and readout. The results are exploratory. The terminal observations are cross-sectional.
 
 ## Results worth inspecting
 
@@ -9,7 +9,8 @@ These four executed notebooks use the [study design](../../docs/ep_lhb_analysis_
 | [A · DA trajectories](../../notebooks/EP_LHb_A_trajectory.ipynb) | In 34 mice, adding the average trend over MATLAB offsets 15–40 lowers held-out SI error from 0.301 to 0.270. Stable mice contribute 82 cells with mean SI 0.037, compared with 0.050 in 28 random-control cells. | Including contingency, reversal and their interaction changes the baseline MAE to 0.251. Adding the MATLAB trend gives 0.263. No temporal association survives the whole-cell window search. |
 | [B · Hotspot strength](../../notebooks/EP_LHb_B_hotspots.ipynb) | Intermediate inputs have the lowest held-out slope error (0.0387). | Strong and intermediate slope correlations are both .745, with Holm p = .104 across six comparisons. |
 | [C · Fixed signs](../../notebooks/EP_LHb_C_fixed_sign.ipynb) | Signs taken from successful sweeps only. The share of inhibitory-dominant responding sites differs by 36% of sites between the high and low slope thirds. Inhibitory event rate rises with DA slope (ρ = +0.88). | The mouse-bootstrap interval for the group difference includes zero (−4% to +71%). If both groups sample one fixed population, 36% of sites switched, but total responding sites per spot also rise with slope, which suggests new sites more than switched ones. |
-| [D · H6 outcome feedback](../../notebooks/EP_LHb_H6_outcome_feedback.ipynb) | Of 10,596 candidate EP-only intervals, 9,416 have complete classified histories. DA change averages −0.253 when puff deliveries outnumber omissions and −0.004 when water deliveries predominate. | Few intervals have more omissions. Matching cue order, session and previous outcome gives uncertain omission effects. In 7,481 adjacent delivered-outcome pairs from 41 mice, feedback reduces held-out error from 1.228 to 1.222. |
+| [D · Mini events](../../notebooks/EP_LHb_D_mini_events.ipynb) | With matched detection, the median hotspot-to-spontaneous peak ratios are 0.96 inward and 1.13 outward. | The 1.5-fold margin is supported for the mouse median. Background activity and sparse repeats limit inference about individual release sites. |
+| [H6 · Outcome feedback](../../notebooks/EP_LHb_H6_outcome_feedback.ipynb) | Of 10,596 candidate EP-only intervals, 9,416 have complete classified histories. DA change averages −0.253 when puff deliveries outnumber omissions and −0.004 when water deliveries predominate. | Few intervals have more omissions. Matching cue order, session and previous outcome gives uncertain omission effects. In 7,481 adjacent delivered-outcome pairs from 41 mice, feedback reduces held-out error from 1.228 to 1.222. |
 
 Across 112 session boundaries from 29 mice, the prior terminal response modestly improves first-five forecasts. Only four boundaries lead from punishment to reward. The middle slope cluster is a descriptive stability criterion. Overlap with random controls cannot establish equivalence or a return to baseline.
 
@@ -66,3 +67,9 @@ Shun_dmd_analysis contains extraction, sweep QC and descriptive spatial and mini
 - H4 optimizes a balanced transport plan between a compressed random-control population and each recorded mouse. It is a direct feasibility fit. A rule fits when both the current mismatch (pA) and the sign-index mismatch are inside the repeat-half tolerance. `C_transport.csv` reports the joint mismatch ratio, the tolerances, cost components and crossing caps. Missing objectives indicate infeasibility. See `C_calibration.csv` for the alternative distance scales.
 - H5 takes each site's sign from its successful sweeps. A sweep is a success if its outward or inward peak 10–45 ms after the stimulus is more than 2 robust SD above the median peak of no-stimulus windows (65–100 ms) in the same map. Sites with at least three successes are kept. `C_success_sites.csv` and `C_success_mice.csv` hold the classifications, `C_success_bounds.csv` and `C_bounds.csv` the switching bounds, and `C_success_sensitivity.csv` the same comparison at other thresholds and success counts.
 - `C_validation.csv` compares held-out mouse log scores relative to the shared cell-count model. The sign fractions count positive net peaks, while the current-plane fits define dominance by the larger of the two extrema. The two definitions can disagree near equality.
+
+## Notebook D · Spontaneous events and hotspots
+
+D reuses the source detector on the local baseline pools and compares it with independent, padded windows from the same cells. Run the notebook after `sites.py` and `minis.py`. The opening code cell has a `REFRESH` option for rebuilding the event caches. Select another animal, cell or start time in D1 to inspect the raw samples.
+
+Figures, matched window detections, per-cell and per-mouse comparisons, equivalence tests and repeat checks are saved under `Results/ep_lhb/mini_D`. The older feedback tables `D_intervals.csv` and `D_exact_histories.csv` remain in the parent directory for H6.
