@@ -9,6 +9,7 @@ from sklearn.cluster import KMeans
 from analysis import OUT, SEED
 from hotspot_dynamics import holm, exact_rank_p, RANGES
 from sites import CELL, LEVEL
+from scatter_style import trend, grouped_trend, highlight
 
 ORDER = ["random", "stable", "down", "up"]
 NAMES = ["Random", "Stable", "DA decrease", "DA increase"]
@@ -173,6 +174,8 @@ def exposure_panel(sites,profile,paired):
     axes[0].legend(fontsize=8)
     for ax,col,title in zip(axes[1:],["whole","others"],["Whole-cell reference","Exclude the focal site"]):
         p=exact_rank_p(q.trials,q[col])
+        highlight(ax,p)
+        trend(ax,q.trials,100*q[col])
         rho=q.trials.corr(q[col],method="spearman")
         ax.set(xlabel="Patch-session cue trials",ylabel="Mean disagreement (%)",title=f"{title}\nρ = {rho:.2f}   exact p = {p:.3f}")
         ax.margins(.19,.16)
@@ -207,6 +210,7 @@ def envelope_panel(d):
     for ax,k,name,c in zip(axes.flat,ORDER,NAMES,COLORS):
         g=d[d.trajectory==k]
         ax.scatter(g.percent,g.peak_SI,s=8,color=c,alpha=.42,linewidths=0)
+        grouped_trend(ax,g,"percent","peak_SI","animal")
         for x,b in g.groupby("bin"):
             hist,_=np.histogram(b.peak_SI,bins=edges)
             w=4*hist/hist.max()

@@ -88,7 +88,7 @@ def export(conditional, tr, polar, spatial, release, retention, peaks, pairs, qu
         add('H5d', retention, 'slope', y)
     if quality is not None:
         for x in ['final_depth', 'n', 'Rs', 'Ibaseline_std']:
-            add('H5e', quality, x, 'rate')
+            add('H5d quality', quality, x, 'rate')
     tests = adjust(pd.DataFrame(rows))
     tests.to_csv(OUT / 'C_inference.csv', index=False)
     return tests

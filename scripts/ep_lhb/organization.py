@@ -4,6 +4,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from sklearn.cluster import KMeans
 from analysis import OUT
+from scatter_style import trend, highlight, plane_trend
+from figures import label_mouse
 from sites import CELL
 from hotspot_dynamics import exact_rank_p, holm, RANGES
 
@@ -137,10 +139,13 @@ def associations(m, pairs, stem):
            "difference":"Inhibitory − excitatory (pA)","peak_SI":"Mean peak SI"}
     for ax,r in zip(axes.flat,table.itertuples()):
         x,y=m[r.x],m[r.y]
-        ax.scatter(x,y,color="#116c7a",s=28)
-        for j,mouse in enumerate(m.index):
-            ax.annotate(mouse,(x[mouse],y[mouse]),xytext=(3,4 if j%2 else -10),textcoords="offset points",fontsize=7)
+        highlight(ax,r.p,r.adjusted)
+        trend(ax,x,y,"#116c7a")
+        ax.scatter(x,y,color="#116c7a",s=28,zorder=2)
         ax.margins(.2,.2)
+        placed=[]
+        for mouse in m.index:
+            label_mouse(ax,x[mouse],y[mouse],mouse,placed)
         prefix = next((p for p in BANDS if p and r.y.startswith(p)), "")
         label = names[r.y.removeprefix(prefix)]
         if r.x=="slope":
@@ -169,6 +174,7 @@ def peak_plane(z,c):
             ax.scatter(*v.to_numpy().T,marker="D",s=35,color=col,edgecolors="k",linewidths=.8)
             ax.plot([low,high],[low,high],ls="--",color=".45",lw=.9)
             ax.set(xscale="log",yscale="log",xlim=(low,high),ylim=(low,high),aspect="equal")
+            plane_trend(ax,*v.to_numpy().T)
             if i==0:
                 ax.set_title(f"{TITLE[key]} · n = {len(v)}")
             if i==3:
