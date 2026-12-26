@@ -469,3 +469,145 @@ def test_balanced_random_agreement():
         first.strong.gt(first.intermediate).all()
         and first.intermediate.gt(first.weak).all()
     )
+
+
+def test_drive_bins_include_empty_cells_and_weight_cells_equally(tmp_path, monkeypatch):
+    import trajectory_tests as tt
+
+    monkeypatch.setattr(tt, "OUT", tmp_path)
+    d = pd.DataFrame(dict(animal=["a"]*3, results_folder="folder",
+                          cell=[1, 1, 2], bin=[5, 95, 95], magnitude=[.05, .95, 1]))
+    fig, drive = tt.drive_panel(d)
+    tt.plt.close(fig)
+    assert drive.loc["a", 5] == pytest.approx(2.5)
+    assert drive.loc["a", 95] == pytest.approx(97.5)
+    assert drive.loc["a", 55] == 0
+
+
+def test_trajectory_spread_is_centered_and_singleton_is_descriptive():
+    import trajectory_tests as tt
+
+    d = pd.DataFrame(dict(trajectory=["random", "random", "stable", "stable", "down", "down", "up"],
+                          animal=list("abcdefg"), value=[-.25, .25, .25, .75, -.75, -.25, 1], weight=1.0))
+    m = tt.moments(d, .5)
+    stats = tt.spread_stats(m).set_index("trajectory")
+    assert stats.loc["stable", "sd"] == stats.loc["random", "sd"]
+    assert stats.loc["down", "negative"] == .5
+    assert np.isnan(stats.loc["up", "adj_sd"])
+
+
+def test_rank_thirds_and_ties():
+    import organization as org
+
+    assert list(org.ranked(np.arange(10))) == ["down"]*3 + ["stable"]*4 + ["up"]*3
+    tied = org.ranked([-2, -1, -1, 0, 1, 2])
+    assert tied[1] == tied[2]
+    with pytest.raises(ValueError):
+        org.ranked([0, np.nan, 1])
+
+
+def test_organization_cancellation_and_held_out_rank(tmp_path, monkeypatch):
+    import organization as org
+
+    monkeypatch.setattr(org, "OUT", tmp_path)
+    d = pd.DataFrame(dict(animal="m", results_folder="f", cell=1, search_idx=2,
+                          final_depth=3, spot_order=[0, 1], peak_SI=[.5, -.5],
+                          peak_contribution=[.5, -.5], q0=[1, -1], q1=[1, -1],
+                          trajectory="stable"))
+    cache = {("m", "f", 1, 2, 3, i): dict(time_ms=np.array([0, 50, 60]),
+             traces=np.tile(np.array([-1, 3, 100]) * sign, (2, 1)))
+             for i, sign in enumerate([1, -1])}
+    pd.to_pickle(cache, tmp_path / "qc_hotspot_trace_cache.pkl")
+    da = pd.DataFrame([dict(animal="m", level=1, slope=0, evoked=1, abs_level=1)])
+    _, cells, mice = org.organization(d, da)
+    assert cells.balance.iloc[0] == 0
+    assert mice.loc["m", "polarization"] == mice.loc["m", "cancellation"] == .5
+    assert mice.loc["m", "mid_difference"] == pytest.approx(0)
+    # The two half ranks agree. The stronger site is the negative one.
+    d["q0"] = d["q1"] = [1, -2]
+    _, cells, mice = org.organization(d, da)
+    assert cells.peak_SI.iloc[0] == 0
+    assert mice.loc["m", "strong_difference"] == pytest.approx(-2)
+    assert mice.loc["m", "weak_difference"] == pytest.approx(2)
+    assert mice.loc["m", "mid_difference"] == pytest.approx(0)
+
+
+def test_h3_equal_cell_and_mouse_weighting():
+    import redistribution as rd
+
+    sites = pd.DataFrame(dict(animal="m", results_folder="r", trajectory="up",
+                               cell=[1, 1, 2], outward=[2., 2., 6.], inward=1.))
+    for j in range(2):
+        sites[f"out{j}"] = sites.outward
+        sites[f"in{j}"] = sites.inward
+        for prefix in ("strong_", "mid_", "weak_"):
+            sites[f"{prefix}fraction{j}"] = .2
+    data = rd.samples(sites)
+    assert data.band.nunique() == 4
+    for _, g in data.groupby("band"):
+        assert g.w.sum() == pytest.approx(1)
+        assert g.w @ g.I == pytest.approx(4)
+
+
+def test_rank_quintiles_sparse_cells():
+    import redistribution as rd
+
+    cells = np.array([0, 1, 1, 1])
+    weights = rd.rank_weights(np.array([5, -4, 2, 1]), cells)
+    np.testing.assert_allclose(weights[0], .2)
+    np.testing.assert_allclose(weights[1:].sum(0), .6)
+    assert weights[1, 4] == pytest.approx(.6)
+
+
+@pytest.mark.parametrize("model", ["M1a","M1b","M2a","M2b","M3a","M3b","M5","M5b","M6a"])
+def test_c_transport_actions_preserve_current_polarity(model):
+    from switch_transport import actions
+    start = np.array([[3.,5.],[5.,3.],[4.,4.],[1.,8.]])
+    target = np.array([[7.,1.],[1.,7.],[8.,2.],[6.,1.]])
+    for end in actions(start,target,model):
+        np.testing.assert_array_equal(np.sign(np.diff(start)), np.sign(np.diff(end)))
+        assert np.all(end>=0)
+        if model.endswith("b"):
+            crossed=(np.diff(start)*np.diff(end)).ravel()==0
+            np.testing.assert_allclose(end[crossed],start[crossed])
+
+
+def test_c_transport_cannot_switch_if_forbidden():
+    import switch_transport as st
+    source = np.array([[2.,6.]]), np.ones(1)
+    target = np.array([[6.,2.]]), np.ones(1)
+    e = st.edges(source,target,"M6",.5)
+    assert np.isnan(st.solve(e,0.,limit=0)).all()
+    np.testing.assert_allclose(st.solve(e,0.)[:4],[0,1,1,1])
+    fixed=st.edges(source,target,"M6a",.5)
+    assert st.solve(fixed)[0]==pytest.approx(4.04)
+    assert st.solve(e,4.04,limit=0)[0]==pytest.approx(4.04)
+    assert st.distance(source,target)==pytest.approx(8.)
+    assert st.solve(e,8.)[4]==pytest.approx(8e-5,abs=1e-7)
+
+
+def test_c_balancing_unequal_yield():
+    import switch_transport as st
+    g=pd.DataFrame(dict(animal=["a","a","b","b","b"],results_folder="r",
+                        cell=[1,2,1,1,1],outward=[3.,3.,1.,1.,1.],inward=[1.,1.,4.,4.,4.]))
+    x,w=st.cloud(g)
+    np.testing.assert_allclose(w,[.5,.5])
+    assert st.distance((x,w),(x,w))==pytest.approx(0.)
+
+
+def test_c_transport_crossing_relaxation():
+    import switch_transport as st
+    x=np.array([[1.,5.],[2.,6.]])
+    y=np.array([[5.,1.],[3.,4.]])
+    mass=np.array([.6,.4])
+    e=st.edges((x,mass),(y,mass),"M6",2.)
+    obj=[st.solve(e,3.5,limit=k)[4] for k in [0,.1,.5,1]]
+    assert np.all(np.diff(obj)<=1e-6)
+
+
+def test_calibration_distance_never_uses_updated_sites():
+    import switch_transport as st
+    before=(np.array([[1.,2.],[3.,1.]]),np.array([.5,.5]))
+    after=(np.array([[2.,3.],[4.,2.]]),np.array([.5,.5]))
+    assert st.distance(before,after)==pytest.approx(2)
+    assert st.distance(after,before)==pytest.approx(2)

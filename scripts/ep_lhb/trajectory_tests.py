@@ -82,16 +82,19 @@ def spread_stats(m):
 
 
 def spread_panel(d,cut,limit,xlabel,stem):
+    names = NAMES if stem=="A_tails" else ["Random","Middle","DA decrease","DA increase"]
     m=moments(d,cut)
     stats=spread_stats(m)
     stats.to_csv(OUT/f"{stem}_stats.csv",index=False)
     m.to_csv(OUT/f"{stem}_mice.csv")
     fig,axes=plt.subplots(1,3,figsize=(15,4.5),layout="constrained")
-    for i,(k,name,c) in enumerate(zip(ORDER,NAMES,COLORS)):
+    for i,(k,name,c) in enumerate(zip(ORDER,names,COLORS)):
         g=d[d.trajectory==k].sort_values("value")
         w=g.weight/g.groupby("animal").weight.transform("sum")/g.animal.nunique()
         r=stats.iloc[i]
         axes[0].step(g.value,w.cumsum(),where="post",color=c,lw=2,label=f"{name}  n={r.mice}")
+        if stem in ("B_tails","C_tails"):
+            axes[0].step(g.value,np.arange(1,len(g)+1)/len(g),where="post",color=c,ls="--",lw=1)
         axes[1].bar(i,r.sd,color=c,alpha=.84)
         axes[1].text(i,r.sd,f"{r.sd:.3f}",ha="center",va="bottom")
         for j,col in enumerate(["negative","positive"]):
@@ -100,12 +103,12 @@ def spread_panel(d,cut,limit,xlabel,stem):
             axes[2].bar(x,vals.mean(),width=.33,color=c,alpha=.35 if not j else .9)
             axes[2].scatter(x+np.linspace(-.09,.09,len(vals))*(len(vals)>1),vals,s=12,c="#263440")
     for x in [-cut,cut]: axes[0].axvline(x,color=".6",lw=.8,ls=":")
-    axes[0].set(xlim=(-limit,limit),ylim=(0,1.01),xlabel=xlabel,ylabel="Cumulative fraction",title="Equal weight per mouse")
+    axes[0].set(xlim=(-limit,limit),ylim=(0,1.01),xlabel=xlabel,ylabel="Cumulative fraction",title="Mouse weighted · dashed pools sites" if stem in ("B_tails","C_tails") else "Equal weight per mouse")
     axes[0].legend(fontsize=8)
     axes[1].set(title="Spread around the group mean",ylabel="Standard deviation")
     axes[1].set_ylim(0,stats.sd.max()*1.18)
     axes[2].set(title=f"Light < −{cut}     Dark > +{cut}",ylabel="Observations in each tail (%)")
-    for ax in axes[1:]: ax.set_xticks(range(4),["Random","Stable","DA ↓","DA ↑"])
+    for ax in axes[1:]: ax.set_xticks(range(4),["Random",names[1],"DA ↓","DA ↑"])
     return fig,stats
 
 
@@ -126,11 +129,11 @@ def middle_panel(d):
                              peak=weights@si,absolute=weights@abs(si),held=np.mean(scores)))
     a=pd.DataFrame(rows).groupby(["trajectory","band",*CELL])[["peak","absolute","held"]].mean()
     z=a.groupby(["trajectory","band","animal"]).mean().reset_index()
-    z.to_csv(OUT/"B_trajectory_sign.csv",index=False)
+    z.to_csv(OUT/"C_trajectory_sign.csv",index=False)
     fig,axes=plt.subplots(1,3,figsize=(15,4.5),layout="constrained")
     for ax,col,title in zip(axes,["peak","absolute","held"],["Mean peak SI","Mean |peak SI|","Held-out polarity (−1 to +1)"]):
         ax.axvspan(.55,1.45,color="#e8edf2",alpha=.7)
-        for i,(k,name,c) in enumerate(zip(ORDER,NAMES,COLORS)):
+        for i,(k,name,c) in enumerate(zip(ORDER,["Random","Middle","DA decrease","DA increase"],COLORS)):
             t=z[z.trajectory==k].pivot(index="animal",columns="band",values=col)[["weak","intermediate","strong"]]
             x=np.arange(3)+(i-1.5)*.18
             for j,vals in enumerate(t.values.T):
@@ -174,3 +177,42 @@ def exposure_panel(sites,profile,paired):
         ax.set(xlabel="Patch-session cue trials",ylabel="Mean disagreement (%)",title=f"{title}\nρ = {rho:.2f}   exact p = {p:.3f}")
         ax.margins(.19,.16)
     return fig,q
+
+
+def drive_panel(sites):
+    # Keep every cell in every bin, even where it has no contributing spot.
+    bins=np.arange(5,100,10)
+    cell=sites.groupby(CELL+["bin"]).magnitude.sum().unstack(fill_value=0).reindex(columns=bins,fill_value=0)*100
+    np.testing.assert_allclose(cell.sum(axis=1),100)
+    mice=cell.groupby(level="animal").mean()
+    mice.to_csv(OUT/"B_drive.csv")
+    fig,axes=plt.subplots(1,2,figsize=(11,4.2),layout="constrained")
+    for ax,frame,title in zip(axes,[mice,mice.cumsum(axis=1)],["Drive per bin","Cumulative drive from weakest"]):
+        x=bins if ax is axes[0] else bins+5
+        if ax is axes[1]:
+            frame=frame.copy()
+            frame.insert(0,0,0)
+            x=np.r_[0,x]
+        y,e=frame.mean().values,frame.sem().values
+        ax.plot(x,frame.T.values,color="#b8c6ce",lw=.7,alpha=.6)
+        ax.plot(x,y,"o-",color="#075b67",lw=2)
+        ax.fill_between(x,y-e,y+e,color="#075b67",alpha=.16)
+        ax.set(xticks=np.arange(0,101,10),xlabel="Absolute contribution (% of cell maximum)",ylabel="Share of absolute drive (%)",title=title)
+    return fig,mice
+
+
+def envelope_panel(d):
+    fig,axes=plt.subplots(2,2,figsize=(13,8),sharex=True,sharey=True,layout="constrained")
+    edges=np.linspace(-1,1,17)
+    for ax,k,name,c in zip(axes.flat,ORDER,NAMES,COLORS):
+        g=d[d.trajectory==k]
+        ax.scatter(g.percent,g.peak_SI,s=8,color=c,alpha=.42,linewidths=0)
+        for x,b in g.groupby("bin"):
+            hist,_=np.histogram(b.peak_SI,bins=edges)
+            w=4*hist/hist.max()
+            ax.fill_betweenx(edges,np.r_[x-w,x-w[-1]],np.r_[x+w,x+w[-1]],step="post",color=c,alpha=.22)
+        ax.axhline(0,lw=.7,color=".55")
+        ax.set(title=f"{name}  ·  n = {g.animal.nunique()}  ·  {len(g)} sites",xticks=range(0,101,10),ylim=(-1.06,1.06))
+    fig.supxlabel("Absolute contribution (% of cell maximum)")
+    fig.supylabel("Hotspot peak SI")
+    return fig
