@@ -59,3 +59,91 @@ def test_excess_uses_all_windows_and_preserves_total_difference():
     np.testing.assert_allclose(g.excess, [12.5, -12.5, -12.5, 37.5])
     np.testing.assert_allclose(g.expected, 6.25)
     assert g.expected.sum() == g.excess.sum()
+
+
+def test_peak_audit_checks_each_possible_start_and_window_blocking():
+    from mini_audit import candidate_reason
+    a = np.array([0., 3., 8., 2., 4., 1., 2., 0.])
+    assert candidate_reason(a, 2, 5, 2, 2, [2]) == ('Selected', 2)
+    assert candidate_reason(a, 2, 5, 2, 2, [0]) == ('Earlier window occupied', 1)
+    a[5:7] = 5.
+    assert candidate_reason(a, 2, 5, 2, 2, [0])[0] == 'Recovery reversed'
+
+
+def test_depth_inference_counts_mice_and_requires_multiple_depths():
+    from mini_depth import cell_depth, depth_tests, METRICS
+    sites = pd.DataFrame(dict(animal=['x','x','x','y','y','z'], results_folder='r',
+                              cell=[1,1,2,1,2,1], final_depth=[2,2,3,2,4,3]))
+    for col in METRICS:
+        sites[col] = [1, 3, 4, 0, 8, 20]
+    f, t = depth_tests(cell_depth(sites))
+    assert set(f.animal) == {'x','y'}
+    np.testing.assert_allclose(t.slope, 3)
+    np.testing.assert_allclose(t.p, .5)
+    with pytest.raises(ValueError):
+        cell_depth(sites.assign(final_depth=[2,3,3,2,4,3]))
+
+
+def test_split_rank_weights_only_use_other_parity_and_split_ties():
+    from mini_depth import band_weights
+    sites = pd.DataFrame(dict(animal='x', results_folder='r', cell=1, spot_idx=range(5),
+                              q0=[-9,9,4,3,1], q1=[1,2,3,4,-5]))
+    weights = band_weights(sites)
+    np.testing.assert_allclose(weights.query('parity==1').strong, [.5,.5,0,0,0])
+    np.testing.assert_allclose(weights.query('parity==0').strong, [0,0,0,0,1])
+    np.testing.assert_allclose(weights.groupby('parity')[['strong','intermediate','weak']].sum(), 1)
+
+
+def test_histograms_keep_tails_and_balance_cells_and_mice():
+    from mini_depth import hist, mean_histograms
+    a, b = hist([3.]), hist([80., 110.])
+    assert b[-1] == 1.
+    records = pd.DataFrame(dict(animal=['x','x','y'], polarity='positive', panel='test',
+                                hotspot=[a, a, b], reference=[b, b, b],
+                                hotspot_n=[1,1,2], reference_n=2))
+    merged = mean_histograms(records)
+    np.testing.assert_allclose(merged.overlap, .5)
+    np.testing.assert_allclose(merged.hotspot.sum(), 1.)
+
+
+def test_paired_cdf_uses_unbinned_values_and_one_swap_per_mouse():
+    from mini_depth import paired_cdf_test
+    # Both values fall in the histogram's overflow bin. Three distinct mice
+    # and perfect separation give two equally extreme assignments out of eight.
+    frame = pd.DataFrame(dict(animal=['a', 'a', 'b', 'c'],
+                              event_values=[np.array([60.])] * 4,
+                              base_values=[np.array([55., 55.])] * 4))
+    result = paired_cdf_test(frame)
+    assert result['mice'] == 3 and result['p'] == .25
+    np.testing.assert_allclose(result['statistic'], .5)
+    same = paired_cdf_test(frame.assign(event_values=frame.base_values))
+    assert same['p'] == 1 and same['statistic'] == 0
+
+
+def test_uncapped_outward_recovers_large_peak():
+    from dataclasses import replace
+    cfg = MiniDetectionConfig(ipsc_max_amplitude_pa=60.)
+    t = np.arange(1201)/10-20
+    y = np.where(t>=12, 85*np.exp(-(t-12)/11), 0)[None,:]
+    assert np.isnan(score(y,10000,cfg,'positive',4)).all()
+    free = replace(cfg, ipsc_max_amplitude_pa=np.inf)
+    np.testing.assert_allclose(score(y,10000,free,'positive',4), [[85,12]])
+    assert cfg.ipsc_max_amplitude_pa==60.
+
+
+def test_outward_band_analysis_uses_all_peaks():
+    from mini_ceiling import compare
+    rows, sites = [], []
+    for animal in ('a','b'):
+        key=dict(animal=animal,results_folder='r',cell=1)
+        for spot in range(5):
+            sites.append(dict(**key,spot_idx=spot,q0=spot+1,q1=spot+1))
+            for sweep in range(2):
+                rows.append(dict(**key,spot_idx=spot,sweep=sweep,kind='hotspot',
+                                 positive=85 if spot==4 else 10))
+        for sweep in range(20):
+            rows.append(dict(**key,spot_idx=-1,sweep=sweep,kind='baseline',positive=10))
+    result=compare(pd.DataFrame(sites),pd.DataFrame(rows)).set_index('band')
+    assert len(result)==4
+    assert result.loc['strong','tail']==pytest.approx(1.)
+    assert result.loc['all','tail']==pytest.approx(.2)

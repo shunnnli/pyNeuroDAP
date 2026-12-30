@@ -573,7 +573,78 @@ def timed_heatmaps(scan):
     return fig
 
 
+def paper_style():
+    """Fig. 4 typography, short inward ticks and open black axes."""
+    plt.rcParams.update({
+        "font.family": ["Helvetica", "DejaVu Sans"], "pdf.fonttype": 42, "ps.fonttype": 42,
+        "font.size": 10, "axes.titlesize": 11, "axes.labelsize": 10,
+        "axes.labelcolor": "black", "axes.edgecolor": "black", "axes.linewidth": .85,
+        "axes.spines.top": False, "axes.spines.right": False, "axes.grid": False,
+        "xtick.direction": "in", "ytick.direction": "in", "xtick.major.size": 3,
+        "ytick.major.size": 3, "xtick.major.width": .8, "ytick.major.width": .8,
+        "xtick.labelsize": 9, "ytick.labelsize": 9, "legend.frameon": False,
+    })
+
+
+BAND_COLORS = {"strong": "#691347", "intermediate": "#913bbb", "weak": "#079d9d"}
+
+
+def _rho_palette(palette="blue-orange"):
+    from matplotlib.colors import LinearSegmentedColormap
+    low, high = {"blue-orange": ("#4e92ff", "#fb9b00"),
+                 "green-purple": ("#009e73", "#8768f7")}[palette]
+    return LinearSegmentedColormap.from_list(palette, [low, "#ffffff", high], N=257)
+
+
+def _band_box(ax, low, high, name):
+    from matplotlib import patheffects
+    ax.add_patch(plt.Rectangle(
+        (19.5, low-.5), 1, high-low+1, fill=False, edgecolor=BAND_COLORS[name],
+        linewidth=2.4, clip_on=False, zorder=5,
+        path_effects=[patheffects.Stroke(linewidth=4.7, foreground="white"),
+                      patheffects.Normal()]))
+
+
+def scatter_band_map(data, bands, palettes=("blue-orange",)):
+    """Show each decile separately and report paired contributions in the margin."""
+    titles = {"slope": "DA slope", "level": "Mean signed DA"}
+    labels = {"blue-orange": "Blue – white – orange", "green-purple": "Green – white – purple"}
+    fig, axes = plt.subplots(2, len(palettes)+1, figsize=(7*len(palettes)+2.5, 8.4),
+                             layout="constrained", width_ratios=[5]*len(palettes)+[1.2])
+    for row, (target, title) in enumerate(titles.items()):
+        d = data[data.target == target]
+        grid = d.pivot(index="decile", columns="width", values="rho")
+        selected = bands[(bands.width == 20) & (bands.target == target)]
+        for col, palette in enumerate(palettes):
+            ax = axes[row,col]
+            im = ax.imshow(grid, origin="lower", aspect="auto", extent=(9.5,31.5,.5,10.5),
+                           interpolation="nearest", vmin=-1, vmax=1, cmap=_rho_palette(palette))
+            for r in d[d.p < .05].itertuples():
+                ax.text(r.width, r.decile, "★" if r.adjusted < .05 else "○",
+                        color="white" if abs(r.rho) > .65 and palette == "green-purple" else "black",
+                        ha="center", va="center")
+            ax.set(yticks=range(1,11), xticks=range(10,32),
+                   title=f"{title}   ·   {labels[palette]}", xlabel="Maximum number of final EP-only trials")
+            if not col:
+                ax.set_ylabel("Strength decile (10 = strongest)")
+            for r in selected.itertuples():
+                _band_box(ax, r.low, r.high, r.group)
+            fig.colorbar(im, ax=ax, label="Spearman ρ", pad=.02, ticks=[-1,-.5,0,.5,1])
+        side = axes[row,-1]
+        side.set(xlim=(0,1), ylim=(.5,10.5), title="B4a   ·   up to 20 trials")
+        side.set_axis_off()
+        for r in selected.itertuples():
+            y = (r.low + r.high)/2
+            color = BAND_COLORS[r.group]
+            side.plot([.04,.04], [r.low-.36,r.high+.36], color=color, lw=2.4)
+            side.text(.11, y, f"{r.group.title()}   D{r.low}–{r.high}\nρ {r.rho:+.3f}   p {r.p:.3f}",
+                      va="center", color=color, fontsize=10, linespacing=1.45)
+    fig.suptitle(f"{data.mice.iloc[0]} mice   ·   ○ nominal p < .05     ★ Holm p < .05")
+    return fig
+
+
 def terminal_map(d):
+    cmap = _rho_palette()
     fig, axs = plt.subplots(1, 2, figsize=(14, 4.6), sharey=True, layout="constrained")
     for ax, (key, title) in zip(
         axs, [("amplitude", "Mean signed DA"), ("slope", "DA slope")]
@@ -587,18 +658,21 @@ def terminal_map(d):
             extent=(9.5, 31.5, 0.5, 10.5),
             vmin=-1,
             vmax=1,
-            cmap="RdBu_r",
+            cmap=cmap, interpolation="nearest",
         )
         for r in g[g.p < 0.05].itertuples():
             ax.text(
                 r.width,
                 r.decile,
                 "★" if r.adjusted < 0.05 else "○",
-                color="white" if abs(r.rho) > 0.6 else "black",
+                color="white" if r.rho < -0.6 else "black",
                 ha="center",
                 va="center",
                 fontsize=12,
             )
+        if key == "slope":
+            for low, high, name in [(9,10,"strong"), (5,6,"intermediate"), (1,2,"weak")]:
+                _band_box(ax, low, high, name)
         ticks = [10, 14, 15, 20, 24, 25, 28, 31]
         counts = g.groupby("width").mice.first()
         ax.set_xticks(ticks, [f"{x}\n{counts[x]}" for x in ticks])

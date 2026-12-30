@@ -476,12 +476,31 @@ def test_drive_bins_include_empty_cells_and_weight_cells_equally(tmp_path, monke
 
     monkeypatch.setattr(tt, "OUT", tmp_path)
     d = pd.DataFrame(dict(animal=["a"]*3, results_folder="folder",
-                          cell=[1, 1, 2], bin=[5, 95, 95], magnitude=[.05, .95, 1]))
+                          cell=[1, 1, 2], bin=[5, 95, 95], magnitude=[.05, .95, 1],
+                          peak_SI=[.2, -.4, 1]))
     fig, drive = tt.drive_panel(d)
+    assert len(fig.axes) == 3
     tt.plt.close(fig)
     assert drive.loc["a", 5] == pytest.approx(2.5)
     assert drive.loc["a", 95] == pytest.approx(97.5)
     assert drive.loc["a", 55] == 0
+    both = pd.concat([d.assign(trajectory="up", group="reward"), d.assign(animal="b", trajectory="down", group="punish"),
+                      d.assign(animal="c", trajectory="random", group="random")])
+    fig, grouped = tt.drive_panel(both)
+    legends = [[x.get_text() for x in fig.axes[i].get_legend().get_texts()] for i in (0, 3)]
+    tt.plt.close(fig)
+    assert legends == [["Random (1)", "DA decrease (1)", "DA increase (1)"], ["Random (1)", "Reward (1)", "Punish (1)"]]
+    pd.testing.assert_frame_equal(grouped.loc[["a"]], drive)
+
+
+def test_si_spread_needs_two_sites_and_weights_cells_equally():
+    import trajectory_tests as tt
+
+    d = pd.DataFrame(dict(animal=["a"]*7, results_folder="folder", cell=[1, 1, 1, 2, 2, 2, 2],
+                          bin=[5, 5, 95, 5, 5, 5, 95], peak_SI=[-1, 1, .5, 0, 0, 0, .3]))
+    spread = tt.si_spread(d)
+    assert spread.loc["a", 5] == pytest.approx(np.sqrt(2) / 2)   # mean of SD sqrt(2) and SD 0
+    assert np.isnan(spread.loc["a", 95]) and np.isnan(spread.loc["a", 55])
 
 
 def test_trajectory_spread_is_centered_and_singleton_is_descriptive():
@@ -559,7 +578,7 @@ def test_rank_quintiles_sparse_cells():
     assert weights[1, 4] == pytest.approx(.6)
 
 
-@pytest.mark.parametrize("model", ["M1a","M1b","M2a","M2b","M3a","M3b","M5","M5b","M6a"])
+@pytest.mark.parametrize("model", ["M1a","M1c","M2a","M2c","M3a","M3c","M5","M5c","M6a","M6c"])
 def test_c_transport_actions_preserve_current_polarity(model):
     from switch_transport import actions
     start = np.array([[3.,5.],[5.,3.],[4.,4.],[1.,8.]])
@@ -567,9 +586,19 @@ def test_c_transport_actions_preserve_current_polarity(model):
     for end in actions(start,target,model):
         np.testing.assert_array_equal(np.sign(np.diff(start)), np.sign(np.diff(end)))
         assert np.all(end>=0)
-        if model.endswith("b"):
-            crossed=(np.diff(start)*np.diff(end)).ravel()==0
-            np.testing.assert_allclose(end[crossed],start[crossed])
+
+def test_flexible_models_respect_component_constraints():
+    from switch_transport import actions
+    x=np.array([[2.,8.],[4.,7.]])
+    y=np.array([[12.,4.],[3.,5.]])
+    for model in ['M1c','M2c','M3c','M5c','M6c']:
+        for z in actions(x,y,model):
+            assert (z[:,0]<z[:,1]).all()
+            if model=='M1c': np.testing.assert_allclose(z[:,1],x[:,1])
+            if model=='M2c': np.testing.assert_allclose(z[:,0],x[:,0])
+            if model=='M3c': assert (z==x).any(axis=1).all()
+            if model=='M5c': np.testing.assert_allclose(z.sum(1),x.sum(1))
+    np.testing.assert_allclose(list(actions(x,y,'M6c'))[-1],[[8,8],[3,5]])
 
 
 def test_c_transport_cannot_switch_if_forbidden():
@@ -611,3 +640,103 @@ def test_calibration_distance_never_uses_updated_sites():
     after=(np.array([[2.,3.],[4.,2.]]),np.array([.5,.5]))
     assert st.distance(before,after)==pytest.approx(2)
     assert st.distance(after,before)==pytest.approx(2)
+
+
+def test_band_restriction_preserves_source_geometry_and_fixed_weight():
+    import switch_transport as st
+    g = pd.DataFrame(dict(animal=['a']*5,results_folder='r',cell=1,
+                          q=[1,2,3,4,-5],spot_idx=range(5),
+                          outward=[2.,3.,4.,5.,1.],inward=[1.,1.,1.,1.,6.]))
+    for band, share in [(('strong',),.2),(('strong','intermediate'),.4),(('30–90%',),.6)]:
+        source, mobile = st.cloud(g,band=band)
+        assert source[1][mobile].sum() == pytest.approx(share)
+        assert st.distance(source, st.cloud(g)) == pytest.approx(0)
+        target = (np.array([[10.,1.]]), np.ones(1))
+        edges = st.edges(source,target,'M6',0,movable=mobile)
+        frozen = np.abs(source[0][~mobile]-target[0]).sum(1) @ source[1][~mobile]
+        assert st.solve(edges)[0] == pytest.approx(frozen)
+        assert st.solve(st.edges(source,target,'M6',0))[0] == pytest.approx(0)
+
+
+def test_m6_example_matches_target_area_and_location():
+    from switch_transport import fitted_cloud
+
+    source = (np.array([[1.1, 8.3], [15.2, 1.7]]), np.array([.4, .6]))
+    target = (np.array([[3.2, 2.1], [6.7, 1.3]]), np.array([.8, .2]))
+    (points, weights), ratio = fitted_cloud(source, target, "M6", 3., 2.4, .18)
+    assert ratio == pytest.approx(0)
+    np.testing.assert_allclose(points, target[0])
+    np.testing.assert_allclose(weights, target[1])
+
+
+def test_site_balance_preserves_mouse_pairing(monkeypatch, tmp_path):
+    import switching as sw
+    import matplotlib.pyplot as plt
+
+    monkeypatch.setattr(sw, 'OUT', tmp_path)
+    d = pd.DataFrame(dict(animal=list('abcdef'), slope=np.arange(6.),
+                          out_rate=[.1,.2,.4,.3,.5,.6]))
+    d['in_rate'] = .75-d.out_rate
+    d['detected'] = d.out_rate+d.in_rate
+    for k in ['inhibitory_per_cell','excitatory_per_cell','sites_per_cell']:
+        d[k] = np.arange(6)
+    fig, _, tests = sw.site_balance(d)
+    plt.close(fig)
+    assert tests.set_index('y').loc['in_rate vs out_rate','rho'] == pytest.approx(-1)
+
+
+def test_energy_at_best_match(tmp_path, monkeypatch):
+    import switch_transport as st
+
+    monkeypatch.setattr(st, 'OUT', tmp_path)
+    monkeypatch.setattr(st, 'MODELS', ['M6'])
+    z = pd.DataFrame(dict(animal=['a','b'],results_folder='r',cell=1,
+                          q=[1.,4.],spot_idx=1,trajectory=['random','up'],
+                          outward=[2.,5.],inward=[1.,1.]))
+    da = pd.DataFrame(dict(animal=['b'], slope=[.1]))
+    res = pd.DataFrame(dict(animal=['b'], model='M6',price='Both',cap=1,
+                            tolerance=1.,si_tolerance=1.,noise=2.,ratio=0.))
+    d = st.restricted_fit(z,da,res)
+    np.testing.assert_allclose(d.ratio,[0,1.2],atol=1e-7)
+    np.testing.assert_allclose(d.Both,[1.1,.66],atol=1e-7)
+
+
+def test_visibility_free_sign_domain_and_minimum_replacement():
+    import visibility as vis
+    x=np.array([[2.,8.]])
+    y=np.array([[12.,4.]])
+    np.testing.assert_allclose(vis.project(x,y),[[8.,8.]])
+    np.testing.assert_allclose(vis.project(x,x),x)
+    # One opposite-sign edge. L1 gap 8/4 = 2, SI gap 0.5/0.5 = 1.
+    e=vis.problem((x,np.ones(1)),(y,np.ones(1)),'M6c',4.,.5)
+    assert vis.required(e)==pytest.approx(.5)
+    for h in (0.,.25,.5,1.):
+        assert vis.score(e,h)==pytest.approx(2*(1-h))
+    with pytest.raises(ValueError):
+        vis.score(e,1.01)
+
+
+def test_visibility_selective_replacement_and_order():
+    import visibility as vis
+    source=(np.array([[1.,3.],[3.,1.]]),np.array([.75,.25]))
+    target=(np.array([[2.,4.],[4.,2.]]),np.array([.25,.75]))
+    problems={k:vis.problem(source,target,k,1.,1.) for k in vis.FAMILY}
+    assert vis.required(problems['M6'])==pytest.approx(0.)
+    assert vis.score(problems['M6c'],0)==pytest.approx(1.)
+    assert vis.score(problems['M6c'],.25)==pytest.approx(.5)
+    for h in [0,.1,.5]:
+        assert vis.score(problems['M6c'],h)<=vis.score(problems['M6a'],h)+1e-7
+
+
+def test_cost_contrast_separates_infeasible_and_zero():
+    from paired_cost import contrast
+    import switch_transport as st
+    a=(np.array([[1.,3.]]),np.ones(1))
+    b=(np.array([[3.,1.]]),np.ones(1))
+    e,f=[st.edges(a,b,k,0.) for k in ('M6c','M6')]
+    r=contrast(e,f,1.,1.)
+    assert np.isnan(r['cost'])
+    assert r['allowed_crossing']==pytest.approx(.5)
+    r=contrast(e,f,5.,2.)
+    assert r['cost']==pytest.approx(0.)
+    assert r['allowed_crossing']==pytest.approx(0.)

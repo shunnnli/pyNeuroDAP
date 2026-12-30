@@ -4,7 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from sklearn.cluster import KMeans
 from analysis import OUT
-from scatter_style import trend, highlight, plane_trend
+from scatter_style import highlight, trend
 from figures import label_mouse
 from sites import CELL
 from hotspot_dynamics import exact_rank_p, holm, RANGES
@@ -129,8 +129,15 @@ def associations(m, pairs, stem):
     table=pd.DataFrame(rows,columns=["x","y","rho","p"])
     table["adjusted"]=holm(table.p)
     table.to_csv(OUT/(stem+".csv"),index=False)
-    columns = 4 if len(pairs) % 4 == 0 else 3
-    fig,axes=plt.subplots(len(pairs)//columns,columns,figsize=(15,3.9*(len(pairs)//columns)),layout="constrained")
+    return table
+
+
+def association_figure(m, table, columns, *, fit=False):
+    """Draw a subset without recomputing the full family's Holm correction."""
+    if len(table) % columns:
+        raise ValueError("Expected a complete grid")
+
+    fig,axes=plt.subplots(len(table)//columns,columns,figsize=(15,3.9*(len(table)//columns)),layout="constrained")
     names={"level":"Signed DA amplitude","abs_level":"Absolute DA amplitude",
            "evoked":"Baseline-relative DA","slope":"DA slope, final 20 EP-only trials (amplitude / trial)",
            "balance":"Directional balance","polarization":"Polarization",
@@ -138,9 +145,10 @@ def associations(m, pairs, stem):
            "outward":"Inhibitory magnitude (pA)","total_peak":"Sum of peak magnitudes (pA)",
            "difference":"Inhibitory − excitatory (pA)","peak_SI":"Mean peak SI"}
     for ax,r in zip(axes.flat,table.itertuples()):
-        x,y=m[r.x],m[r.y]
+        x,y=(m[r.y],m[r.x]) if r.x=="slope" else (m[r.x],m[r.y])
         highlight(ax,r.p,r.adjusted)
-        trend(ax,x,y,"#116c7a")
+        if fit:
+            trend(ax, x, y, "#116c7a")
         ax.scatter(x,y,color="#116c7a",s=28,zorder=2)
         ax.margins(.2,.2)
         placed=[]
@@ -150,9 +158,10 @@ def associations(m, pairs, stem):
         label = names[r.y.removeprefix(prefix)]
         if r.x=="slope":
             label = BANDS[prefix] + " · " + label
-        ax.set(xlabel=names[r.x],ylabel=label,
+        ax.set(xlabel=label if r.x=="slope" else names[r.x],
+               ylabel="DA slope / trial" if r.x=="slope" else label,
                title=f"ρ {r.rho:+.2f}   p {r.p:.3f}   Holm {r.adjusted:.3f}")
-    return fig,table
+    return fig
 
 
 def peak_plane(z,c):
@@ -174,10 +183,130 @@ def peak_plane(z,c):
             ax.scatter(*v.to_numpy().T,marker="D",s=35,color=col,edgecolors="k",linewidths=.8)
             ax.plot([low,high],[low,high],ls="--",color=".45",lw=.9)
             ax.set(xscale="log",yscale="log",xlim=(low,high),ylim=(low,high),aspect="equal")
-            plane_trend(ax,*v.to_numpy().T)
             if i==0:
                 ax.set_title(f"{TITLE[key]} · n = {len(v)}")
             if i==3:
                 ax.set_xlabel("Excitatory magnitude (pA)")
         axes[i,0].set_ylabel(f"{band}\nInhibitory magnitude (pA)")
     return fig
+
+
+def cdf_groups(sites, traces):
+    """Keep random controls separate. Slope partitions use DA mice only."""
+    mice = sites[['animal','group']].drop_duplicates()
+    data = {m: traces[m] for m in mice.loc[mice.group != 'random', 'animal']}
+    d = compare(data)
+    d['raw10'] = [np.polyfit(np.arange(len(data[m][-10:])), data[m][-10:], 1)[0] for m in d.animal]
+    d['raw10_third'] = ranked(d.raw10)
+    out = mice.merge(d, on='animal', how='left', validate='1:1')
+    cols = ['original_km', 'trajectory', 'raw10_third']
+    out.loc[out.group == 'random', cols] = 'random'
+    if out[cols].isna().any().any():
+        raise ValueError('Missing slope assignment')
+    return out
+
+
+def cdf_panel(sites, groups, key, title, *, cutoff=.05):
+    """Pairwise hotspot nulls above the site-weighted CDF, retaining off-screen mass."""
+    from itertools import combinations
+    import task_tails as tt
+
+    d = sites[['animal','peak_contribution']].merge(groups[['animal',key]], validate='m:1')
+    d = d.rename(columns={key:'group'}).dropna()
+    palette = dict(random='tab:gray',reward='tab:green',punish='tab:purple',
+                   stable='#c69c6d',down='#8768f7',up='#009e73')
+    task = key == 'group'
+    order = ['random','reward','punish'] if task else ['random','stable','down','up']
+    pairs = tt.PAIRS if task else [(b,a) for a,b in combinations(order,2)]
+    tests, nulls = tt.compare(d, cutoff=cutoff, pairs=pairs, tails=task)
+    rows = len(pairs)//3
+    fig = plt.figure(figsize=(12, 5+2*rows), layout='constrained')
+    grid = fig.add_gridspec(rows+1, 3, height_ratios=[1]*rows+[2.7])
+    for i, r in enumerate(tests[tests.metric=='W1'].itertuples()):
+        ax = fig.add_subplot(grid[i//3,i%3])
+        tt.draw_null(ax, r, nulls)
+        if i%3 == 0:
+            ax.set_ylabel('Shuffles (%)')
+        if i//3 == rows-1:
+            ax.set_xlabel('Wasserstein distance')
+    fig.suptitle(f'{title}   ·   purple bars = shuffled hotspots   ·   orange line = observed')
+    cdf = fig.add_subplot(grid[-1,:])
+    for group in order:
+        g = d[d.group==group]
+        x = np.sort(g.peak_contribution.values)
+        label = f'{tt.NAMES[group]}   ({g.animal.nunique()} mice, {len(x)} sites)'
+        xx = np.r_[min(-.1,x[0]),x,max(.1,x[-1])]
+        cdf.step(xx,np.r_[0,np.arange(1,len(x)+1)/len(x),1],where='post',lw=2,
+                 color=palette[group],label=label.replace('1 mice,','1 mouse,'))
+    cdf.axvline(0,color='0.2',ls='--',lw=1)
+    cdf.set(ylim=(0,1.02),ylabel='Cumulative fraction', xlim=(-.1,.1),
+            xlabel='Hotspot contribution', xticks=np.linspace(-.1,.1,5))
+    cdf.legend(loc='upper left',frameon=False,fontsize=9)
+    return fig, tests, nulls
+
+
+def _cdf_permutation(d, labels):
+    """Exact whole-mouse permutations for two or three equally sized groups.
+
+    Statistic = integral of the weighted between-group variance of the CDFs
+    against the pooled empirical distribution. Each mouse carries its site
+    weights into every allocation. Tied observations enter the CDF together.
+    """
+    from itertools import combinations
+    mice = [sorted(d.loc[d.group == k, 'animal'].unique()) for k in labels]
+    n = len(mice[0])
+    if not n or any(len(g) != n for g in mice) or len(labels) not in (2, 3):
+        raise ValueError("Expected two or three equally sized mouse groups")
+    ids = sum(mice, [])
+    if len(set(ids)) != len(ids):
+        raise ValueError("Each mouse must have one task label")
+    hist = d[d.group.isin(labels)].pivot_table(
+        index='animal', columns='peak_contribution', values='weight',
+        aggfunc='sum', fill_value=0).loc[ids].to_numpy(float)
+    hist /= hist.sum()
+    measure = hist.sum(axis=0)
+    centered = hist.cumsum(axis=1) - hist.sum(axis=1, keepdims=True)*measure.cumsum()
+    gram = (centered * measure) @ centered.T
+
+    # Cache each possible group's contribution. Its complement is a bit mask.
+    sets = np.array(list(combinations(range(len(ids)), n)))
+    member = np.zeros((len(sets), len(ids)))
+    member[np.arange(len(sets))[:, None], sets] = 1
+    masks = (1 << sets).sum(axis=1)
+    full = (1 << len(ids))-1
+    scores = np.zeros(full+1)
+    scores[masks] = ((member @ gram)*member).sum(axis=1)/(member @ hist.sum(axis=1))
+    observed = sum(scores[((1 << n)-1) << (n*i)] for i in range(len(labels)))
+    if len(labels) == 2:
+        null = scores[masks] + scores[full ^ masks]
+    else:
+        parts = []
+        for a in masks:
+            b = masks[(masks & a) == 0]
+            parts.append(scores[a] + scores[b] + scores[full ^ a ^ b])
+        null = np.concatenate(parts)
+    return dict(statistic=observed, allocations=len(null),
+                p=np.mean(null >= observed-1e-12))
+
+
+def task_cdf_tests(sites):
+    """Test the displayed hotspot CDF and an equal-mouse, equal-cell sensitivity."""
+    from itertools import combinations
+    labels = ['random', 'reward', 'punish']
+    d = sites.dropna(subset=['peak_contribution']).copy()
+    if set(d.group) != set(labels):
+        raise ValueError('Unexpected task groups')
+    cell_n = d.groupby(CELL).peak_contribution.transform('size')
+    cell_weight = 1 / cell_n
+    weights = cell_weight / cell_weight.groupby(d.animal).transform('sum')
+    rows = []
+    for mode, weight in [('site', 1.), ('mouse', weights)]:
+        d['weight'] = weight
+        for group in [labels, *combinations(labels, 2)]:
+            rows.append(dict(weighting=mode, comparison=' vs '.join(group),
+                             **_cdf_permutation(d, group)))
+    result = pd.DataFrame(rows)
+    for _, g in result.groupby('weighting'):
+        idx = g.index[1:]
+        result.loc[idx,'holm'] = holm(g.loc[idx,'p'])
+    return result

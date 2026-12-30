@@ -74,6 +74,7 @@ def matched_windows(sites, src, refresh=False):
     """Include all re-tests in maps with retained sites and retain failures explicitly."""
     fname = OUT/'all_hotspot_pretype_df.csv'
     stamp = (src['stamp'], fname.stat().st_mtime_ns, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    cfg = src['config']
     path = D/'windows.pkl'
     if path.exists() and not refresh:
         old_stamp, events = pd.read_pickle(path)
@@ -91,7 +92,7 @@ def matched_windows(sites, src, refresh=False):
     rows = []
     for r in src['info'].itertuples():
         key = (r.animal, r.results_folder, r.cell)
-        rows.append(score_cell(key, cells[key], cache, r, src['config']))
+        rows.append(score_cell(key, cells[key], cache, r, cfg))
     events = pd.concat(rows, ignore_index=True)
     assert events.kind.eq('hotspot').sum() == sites.n_sweeps.sum()
     events.to_csv(D/'D_windows.csv', index=False)

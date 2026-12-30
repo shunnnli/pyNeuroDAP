@@ -38,8 +38,17 @@ def source():
     cells = {i: "".join(by_id[key]["source"]) for i, key in ids.items()}
     ns = {"display": print}
 
-    def run(i):
-        exec(compile(cells[i], f"Shun_dmd_analysis.ipynb[{i}]", "exec"), ns)
+    def run(i, *, outward_max_pa=None):
+        code = cells[i]
+        if outward_max_pa is not None:
+            import re
+            if i != 65:
+                raise ValueError("Amplitude override requires the detector setup cell")
+            code, count = re.subn(r"(?m)^MINI_IPSC_MAX_AMPLITUDE_PA\s*=.*$",
+                                  f"MINI_IPSC_MAX_AMPLITUDE_PA = {float(outward_max_pa)!r}", code)
+            if count != 1:
+                raise ValueError("Expected exactly one outward limit setting")
+        exec(compile(code, f"Shun_dmd_analysis.ipynb[{i}]", "exec"), ns)
 
     for i in [3, 4, 6, 7, 9, 10, 11, 13, 14, 15, 16]:
         run(i)

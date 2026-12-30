@@ -64,7 +64,8 @@ def source_events(sites, refresh=False):
         if not log.status.eq('loaded').all():
             raise ValueError(log.loc[log.status != 'loaded'].to_string(index=False))
         ns['rc_baseline_mini_cache'] = pools
-        run(65)
+        # The shared detector validates finite thresholds. No physiological upper cut in D.
+        run(65, outward_max_pa=np.finfo(float).max)
         run(67)
     tables = {}
     for name, records in [('baseline', 'rc_baseline_trace_records'), ('response', 'hotspot_mini_records')]:

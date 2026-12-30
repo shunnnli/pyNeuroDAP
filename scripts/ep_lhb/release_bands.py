@@ -172,7 +172,7 @@ def associations(mice):
 
 
 def _panel(ax, d, y, test, color):
-    sw.scatter(ax, d, 'slope', y, color, adjusted=test.holm)
+    sw.scatter(ax, d, y, 'slope', color, adjusted=test.holm)
     ax.text(.035, .885, f'Holm p {test.holm:.3f}   ·   n = {test.n}', transform=ax.transAxes,
             va='top', color='#405568', fontsize=8)
     ax.locator_params(axis='x', nbins=5)
@@ -182,7 +182,7 @@ def band_plot(mice, tests):
     titles = ['Inhibitory event rate', 'Excitatory event rate',
               'Inhibitory mean peak', 'Excitatory mean peak']
     labels = ['Strong · top 20%', 'Intermediate · 40–60%', 'Weak · bottom 20%']
-    fig, axes = plt.subplots(3, 4, figsize=(15.5, 10), sharex=True, layout='constrained')
+    fig, axes = plt.subplots(3, 4, figsize=(15.5, 10), sharex='col', sharey=False, layout='constrained')
     table = tests.set_index(['band', 'metric'])
     for i, band in enumerate(BANDS):
         d = mice[mice.band == band]
@@ -192,25 +192,22 @@ def band_plot(mice, tests):
             if j == 0:
                 for row in d[d.animal.isin(['SL454','SL456'])].itertuples():
                     dx = -4 if row.animal == 'SL456' else 4
-                    ax.annotate(row.animal, (row.slope, row.out_evoked),
+                    ax.annotate(row.animal, (row.out_evoked, row.slope),
                                 xytext=(dx, 6), textcoords='offset points', fontsize=8,
                                 ha='right' if dx < 0 else 'left', color='#304256')
             if j < 2:
-                ax.axhline(0, color=sw.GRAY, lw=.75, ls=':', zorder=0)
+                ax.axvline(0, color=sw.GRAY, lw=.75, ls=':', zorder=0)
             if i == 0:
                 ax.set_title(titles[j])
             if i == 2:
-                ax.set_xlabel('DA slope per EP-only trial')
+                ax.set_xlabel('Excess fraction of sweeps' if j < 2 else 'Successful peak (pA)')
             if j == 0:
-                ax.set_ylabel(labels[i]+'\nExcess fraction of sweeps')
-            if j == 2:
-                ax.set_ylabel('Successful peak (pA)')
-    # Match y ranges within each column so that flatter fits remain visible as such.
-    for col in axes.T:
-        lo = min(ax.get_ylim()[0] for ax in col)
-        hi = max(ax.get_ylim()[1] for ax in col)
-        for ax in col:
-            ax.set_ylim(lo, hi+.10*(hi-lo))
+                ax.set_ylabel(labels[i]+'\nDA slope per EP-only trial')
+    # Synchronize after annotation. Sharing during plotting repeatedly adds headroom.
+    lo = min(ax.get_ylim()[0] for ax in axes.flat)
+    hi = max(ax.get_ylim()[1] for ax in axes.flat)
+    for ax in axes.flat:
+        ax.set_ylim(lo, hi+.18*(hi-lo))
     return fig
 
 
@@ -220,9 +217,9 @@ def contrast_plot(mice, tests):
     paired = tests[tests.family == 'paired differences']
     for ax, (_, t) in zip(axes, paired.iterrows()):
         _panel(ax, wide, t.band, t, sw.PURPLE)
-        ax.axhline(0, color=sw.GRAY, ls=':', lw=.9)
-        ax.set(title=t.band.capitalize(), xlabel='DA slope per EP-only trial')
-    axes[0].set_ylabel('Inhibitory event rate difference')
+        ax.axvline(0, color=sw.GRAY, ls=':', lw=.9)
+        ax.set(title=t.band.capitalize(), xlabel='Inhibitory event rate difference')
+    axes[0].set_ylabel('DA slope per EP-only trial')
     lo = min(ax.get_ylim()[0] for ax in axes[:3])
     hi = max(ax.get_ylim()[1] for ax in axes[:3])
     for ax in axes[:3]:

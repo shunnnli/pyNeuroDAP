@@ -4,7 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.spatial.distance import pdist
 import switch_stats as ss
-from scatter_style import trend, grouped_trend, highlight
+from scatter_style import trend, highlight
 from analysis import OUT
 from sites import CELL,LEVEL
 from organization import BANDS
@@ -78,12 +78,13 @@ def matrix(m,x,tests):
         d=m.query('band==@band')
         for ax,y,title in zip(row,['positive','weight_term','balance','SI'],['Positive fraction','Weighting W','Balance B','Mean peak SI']):
             adj=tests.query('band==@band and predictor==@x and outcome==@y').holm.iloc[0]
-            scatter(ax,d,x,y,adjusted=adj)
+            horizontal,vertical=(y,x) if x=='slope' else (x,y)
+            scatter(ax,d,horizontal,vertical,adjusted=adj)
             if band=='All sites':ax.set_title(title)
-            if band=='Weak':ax.set_xlabel('DA slope / trial' if x=='slope' else 'DA amplitude')
+            if band=='Weak':ax.set_xlabel(title if x=='slope' else 'DA amplitude')
             if adj<.05:
                 ax.text(.9,.93,'*',transform=ax.transAxes)
-        row[0].set_ylabel(band,weight='bold')
+        row[0].set_ylabel(band + (' · DA slope / trial' if x=='slope' else ''),weight='bold')
     return fig
 
 def coefficients(t):
@@ -124,7 +125,6 @@ def transitions(z,da):
         g=v[v.trajectory==key]
         ax.scatter(g.total_peak,g.peak_SI,s=7,color=GRAY,alpha=.4)
         ax.set_xscale('log')
-        grouped_trend(ax,g,'total_peak','peak_SI','animal')
         h=g[g.near2]
         ax.scatter(h.total_peak,h.peak_SI,s=13,c=TEAL)
         ax.axvline(threshold,c=ORANGE,ls='--',lw=1)
@@ -138,6 +138,10 @@ def timecourse(a):
     family=[]
     for row,y,label in zip(axes,['near2','repeated'],['Full repeats','Both halves']):
         for ax,x,title in zip(row,['slope','absolute','level','n','opposed'],['DA slope','|DA slope|','DA amplitude','EP-only trials','Slope vs amplitude']):
+            if x in ('slope','absolute'):
+                family.append((ax,scatter(ax,a,y,x)))
+                ax.set(xlabel=label+' · fraction',ylabel=title,xlim=(-.012,None))
+                continue
             if x=='opposed':
                 for k,g in a.groupby(x):
                     ax.scatter(np.linspace(k-.075,k+.075,len(g)),g[y],color=TEAL)
@@ -145,7 +149,7 @@ def timecourse(a):
                 ax.set(xticks=[0,1],xticklabels=['Same','Opposite'])
             else:family.append((ax,scatter(ax,a,x,y)))
             ax.set_xlabel(title);ax.set_ylim(bottom=-.012)
-        row[0].set_ylabel(label+' · fraction')
+        row[2].set_ylabel(label+' · fraction')
     highlight_family(family)
     return f
 
@@ -216,8 +220,8 @@ def spatial(z,da,draws=999):
     axs[0].set_xlabel('Distance between sites (tile widths)')
     family=[]
     for ax,y,title in [(axs[1],'d0','≤1.5 widths'),(axs[2],'d1','1.5–3 widths')]:
-        family.append((ax,scatter(ax,a.assign(**{y:100*a[y]}),'slope',y)))
-        ax.set(title=title,xlabel='DA slope',ylabel='Excess (pp)')
+        family.append((ax,scatter(ax,a.assign(**{y:100*a[y]}),y,'slope')))
+        ax.set(title=title,ylabel='DA slope',xlabel='Excess (pp)')
     highlight_family(family)
     for ax in axs[:3]:ax.axhline(0,lw=.7,c=GRAY,ls=':')
     draws_table=pd.DataFrame(local,columns=LEVEL+['pairs','observed','expected',*range(draws)])
@@ -332,8 +336,8 @@ def detection(a,da,m):
         b=biases[name].reset_index()
         b['bias']*=100
         ax.axhline(0,color='k',lw=.6,ls=':')
-        scatter(ax,b,'slope','bias')
-        ax.set(xlabel='DA slope',ylabel='Bias: inhibitory − excitatory lost (points)',title=name+' · bias against DA slope')
+        scatter(ax,b,'bias','slope')
+        ax.set(ylabel='DA slope',xlabel='Bias: inhibitory − excitatory lost (points)',title=name+' · bias against DA slope')
         ax.locator_params(axis='x',nbins=5)
     losses=pd.DataFrame(rows,columns=['stage','group','polarity','lost','mice'])
     losses.to_csv(OUT/'C_detection_losses.csv',index=False)
@@ -369,7 +373,7 @@ def site_balance(rates):
     ax=axs[2]
     rng=np.random.default_rng(SEED)
     def slopes(v):
-        b=[theilslopes(v[k],v.slope)[0] for k in ['out_rate','in_rate','detected']]
+        b=[theilslopes(v[k].to_numpy(copy=True),v.slope.to_numpy(copy=True))[0] for k in ['out_rate','in_rate','detected']]
         return b+[-b[1]/b[0] if b[0] else np.nan]
     est=np.array(slopes(d))
     boot=[]
@@ -441,16 +445,16 @@ def validation(z,da):
     return f,gain
 
 def within_sign(z,da):
-    a=z.assign(positive=z.q>0,abs_q=abs(z.q),absolute_contribution=abs(z.peak_contribution))
-    c=a.groupby(CELL+['positive'])[['abs_q','absolute_contribution']].mean()
+    a=z.assign(positive=z.q>0,abs_q=abs(z.q),abs_charge=abs(z.synaptic_charge_pc),absolute_contribution=abs(z.peak_contribution))
+    c=a.groupby(CELL+['positive'])[['abs_q','abs_charge','absolute_contribution']].mean()
     d=c.groupby(level=['animal','positive']).mean().reset_index().merge(da[['animal','slope']])
     d.to_csv(OUT/'C_within_sign.csv',index=False)
-    f,axes=plt.subplots(1,4,figsize=(15.4,3.9),layout='constrained')
+    f,axes=plt.subplots(2,3,figsize=(12.4,7.2),layout='constrained')
     family=[]
-    for row,key,label in zip(axes.reshape(2,2),['abs_q','absolute_contribution'],['|Net peak| (pA)','|Contribution|']):
+    for row,key,label in zip(axes.T,['abs_q','abs_charge','absolute_contribution'],['|Net peak| (pA)','|Net charge| (pC)','|Contribution|']):
         for ax,(flag,g) in zip(row,d.groupby('positive')):
-            family.append((ax,scatter(ax,g,'slope',key,TEAL if flag else ORANGE)))
-            ax.set(title=('Positive' if flag else 'Negative')+f' sites · {len(g)} mice',xlabel='DA slope',ylabel=label)
+            family.append((ax,scatter(ax,g,key,'slope',TEAL if flag else ORANGE)))
+            ax.set(title=('Positive' if flag else 'Negative')+f' sites · {len(g)} mice',ylabel='DA slope',xlabel=label)
     highlight_family(family)
     return f,d
 
@@ -460,10 +464,10 @@ def sensitivity_panel(tr):
     for ax,y,title in zip(axes.flat,['near1','near2','near3','positive_tail','negative_tail','variance'],
                            ['|SI| ≤ 0.1','|SI| ≤ 0.2','|SI| ≤ 0.3','SI > 0.7','SI < −0.7','SI variance']):
         x='absolute' if y.startswith('near') else 'slope'
-        p=scatter(ax,tr,x,y)
+        p=scatter(ax,tr,y,x)
         if y!='near2':family.append((ax,p))  # near2 belongs to H2 timing
-        ax.set(title=title,xlabel='|DA slope|' if x=='absolute' else 'DA slope',
-               ylabel='High-current fraction near zero' if x=='absolute' else ('Variance' if y=='variance' else 'Fraction'))
+        ax.set(title=title,ylabel='|DA slope|' if x=='absolute' else 'DA slope',
+               xlabel='High-current fraction near zero' if x=='absolute' else ('Variance' if y=='variance' else 'Fraction'))
     highlight_family(family)
     return f
 
@@ -549,12 +553,12 @@ def polarization(z,da):
     f,axes=plt.subplots(1,5,figsize=(15,3.6),layout='constrained')
     family=[]
     for ax,(k,label) in zip(axes,ss.POLAR.items()):
-        family.append((ax,scatter(ax,m,'absolute',k)))
-        ax.set(title=label,xlabel='|DA slope|')
+        family.append((ax,scatter(ax,m,k,'absolute')))
+        ax.set(title=label,ylabel='|DA slope|')
         if k=='sd':
             for mouse in ['SL454','SL456']:
                 r=m.loc[mouse]
-                ax.annotate(mouse,(r.absolute,r[k]),xytext=(7,-3) if mouse=='SL454' else (-28,8),textcoords='offset points',fontsize=8)
+                ax.annotate(mouse,(r[k],r.absolute),xytext=(7,-3) if mouse=='SL454' else (-28,8),textcoords='offset points',fontsize=8)
     highlight_family(family)
     return f,m,checks
 
@@ -696,7 +700,7 @@ def neighbor_strength(z,radius=1.51):
 # ---------------------------------------------------------------------------
 # H5 · signs from successful sweeps only
 
-RESPONSE_MS=(10.,45.)
+RESPONSE_MS=(5.,40.)
 CONTROL_MS=(65.,100.)
 
 
@@ -845,10 +849,10 @@ def bounds(a,da,*,export=True):
     f,axs=plt.subplots(1,3,figsize=(14,4.3),layout='constrained')
     d=m.dropna(subset=['slope','positive']).reset_index()
     for v in d.itertuples():
-        axs[0].plot([v.slope]*2,[100*v.lower,100*v.upper],color=GRAY,lw=2)
-    scatter(axs[0],d.assign(positive=100*d.positive),'slope','positive')
+        axs[0].plot([100*v.lower,100*v.upper],[v.slope]*2,color=GRAY,lw=2)
+    scatter(axs[0],d.assign(positive=100*d.positive),'positive','slope')
     highlight(axs[1],perm)
-    axs[0].set(xlabel='DA slope',ylabel='Inhibitory-dominant sites (% of responding sites)',title='1 · Share of positive sites per mouse')
+    axs[0].set(ylabel='DA slope',xlabel='Inhibitory-dominant sites (% of responding sites)',title='1 · Share of positive sites per mouse')
     axs[0].locator_params(axis='x',nbins=5)
     axs[0].text(.97,.04,'dot = observed\nbar = range if mixed sites flip',transform=axs[0].transAxes,ha='right',fontsize=8,color='#4a5560')
     axs[1].hist(100*signed,bins=28,color=TEAL,alpha=.72)
@@ -872,8 +876,8 @@ def release_plot(m):
     for ax,k,title,unit,c in zip(axs,['out_evoked','in_evoked','out_mean_peak','in_mean_peak'],
             ['Inhibitory event rate','Excitatory event rate','Inhibitory mean peak','Excitatory mean peak'],
             ['Share of sweeps, above no-stimulus rate']*2+['Mean successful peak (pA)']*2,[TEAL,ORANGE,TEAL,ORANGE]):
-        family.append((ax,scatter(ax,d,'slope',k,c)))
-        ax.set(title=title,xlabel='DA slope',ylabel=unit)
+        family.append((ax,scatter(ax,d,k,'slope',c)))
+        ax.set(title=title,ylabel='DA slope',xlabel=unit)
     highlight_family(family)
     return f,d.set_index('animal')
 
@@ -944,3 +948,33 @@ def threshold_sensitivity(z,da,levels=(2.,3.,4.),counts=(1,2,3)):
     out=pd.DataFrame(rows)
     out.to_csv(OUT/'C_success_sensitivity.csv',index=False)
     return out
+
+
+def example_currents(sites, examples=(('SL455',2,684), ('CM028',1,449))):
+    """Export QC-retained repeats, their unsmoothed mean, and pointwise SEM."""
+    cache = pd.read_pickle(OUT/'qc_hotspot_trace_cache.pkl')
+    fig, axes = plt.subplots(1,len(examples),figsize=(5.4*len(examples),3.6),
+                             layout='constrained',squeeze=False)
+    for ax,(mouse,cell,spot) in zip(axes.flat,examples):
+        rows = sites.query('animal==@mouse and cell==@cell and spot_idx==@spot')
+        if len(rows) != 1:
+            raise ValueError(f'Choose one current hotspot for {mouse} cell {cell}, spot {spot}')
+        r = rows.iloc[0]
+        rec = trace(cache,r)
+        t, y = np.asarray(rec['time_ms']), np.asarray(rec['traces'])
+        mean, sem = y.mean(0), y.std(0,ddof=1)/np.sqrt(len(y))
+        prefix = f'{mouse}_cell{cell}_spot{spot}'
+        data = pd.DataFrame(y.T, columns=[f'sweep_{i+1}_pA' for i in range(len(y))])
+        data.insert(0,'time_ms',t)
+        data.assign(mean_pA=mean,sem_pA=sem).to_csv(OUT/(prefix+'.csv'),index=False)
+        color = TEAL if r.q>0 else ORANGE
+        ax.axhline(0,lw=.7,color='#98a3af',ls=':')
+        ax.axvline(0,lw=1.1,color='#3c91cd',ls='--')
+        ax.fill_between(t,mean-sem,mean+sem,color=color,alpha=.20,lw=0)
+        ax.plot(t,mean,color=color,lw=1.7)
+        ax.set(xlim=(-15,65),ylim=(-15,15),xlabel='Time from stimulation (ms)',
+               ylabel='Current (pA)', title=f'{mouse}  ·  cell {cell}  ·  depth {int(r.final_depth)}  ·  spot {spot}')
+        ax.text(.98,.055,f'{len(y)} sweeps',ha='right',transform=ax.transAxes,fontsize=9)
+    for suffix in ('pdf','svg','png'):
+        fig.savefig(OUT/('C_example_currents.'+suffix),dpi=350,bbox_inches='tight')
+    return fig

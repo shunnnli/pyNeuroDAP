@@ -182,25 +182,61 @@ def exposure_panel(sites,profile,paired):
     return fig,q
 
 
+def si_spread(sites):
+    """SD of peak SI among the sites of one cell in one contribution bin, then cells averaged per mouse.
+
+    A cell enters a bin only with two or more sites there. Other bins stay missing, never zero.
+    """
+    bins=np.arange(5,100,10)
+    cell=sites.groupby(CELL+["bin"]).peak_SI.agg(lambda v: v.std() if v.count()>=2 else np.nan)
+    return cell.unstack().reindex(columns=bins).groupby(level="animal").mean()
+
+
+TASKS = [("random", "Random", "#888888"), ("reward", "Reward", "#17816c"), ("punish", "Punish", "#8056bd")]
+
+
 def drive_panel(sites):
+    """Drive per bin, cumulative drive and SD of SI against within-cell contribution.
+
+    Top row: one mean ± SEM line per trajectory group when the table has a trajectory column,
+    otherwise all mice pooled. A second row splits random, reward and punish mice when the table
+    has two or more of them in its group column.
+    """
     # Keep every cell in every bin, even where it has no contributing spot.
     bins=np.arange(5,100,10)
     cell=sites.groupby(CELL+["bin"]).magnitude.sum().unstack(fill_value=0).reindex(columns=bins,fill_value=0)*100
     np.testing.assert_allclose(cell.sum(axis=1),100)
     mice=cell.groupby(level="animal").mean()
     mice.to_csv(OUT/"B_drive.csv")
-    fig,axes=plt.subplots(1,2,figsize=(11,4.2),layout="constrained")
-    for ax,frame,title in zip(axes,[mice,mice.cumsum(axis=1)],["Drive per bin","Cumulative drive from weakest"]):
-        x=bins if ax is axes[0] else bins+5
-        if ax is axes[1]:
-            frame=frame.copy()
-            frame.insert(0,0,0)
-            x=np.r_[0,x]
-        y,e=frame.mean().values,frame.sem().values
-        ax.plot(x,frame.T.values,color="#b8c6ce",lw=.7,alpha=.6)
-        ax.plot(x,y,"o-",color="#075b67",lw=2)
-        ax.fill_between(x,y-e,y+e,color="#075b67",alpha=.16)
-        ax.set(xticks=np.arange(0,101,10),xlabel="Absolute contribution (% of cell maximum)",ylabel="Share of absolute drive (%)",title=title)
+    spread=si_spread(sites)
+    spread.to_csv(OUT/"B_drive_si_sd.csv")
+
+    def split(column,keys):
+        label=sites.groupby("animal")[column].first()
+        return [(name,c,label.index[label==k]) for k,name,c in keys if (label==k).any()]
+
+    rows=[split("trajectory",zip(ORDER,NAMES,COLORS)) if "trajectory" in sites else [(None,"#075b67",mice.index)]]
+    if "group" in sites and len(tasks:=split("group",TASKS))>=2:
+        rows.append(tasks)
+    total=mice.cumsum(axis=1)
+    total.insert(0,0,0)
+    panels=[(mice,bins,"Share of absolute drive (%)","Drive per bin"),
+            (total,np.r_[0,bins+5],"Share of absolute drive (%)","Cumulative drive from weakest"),
+            (spread,bins,"SD of SI within cell","Spread of SI per bin")]
+    fig,grid=plt.subplots(len(rows),3,figsize=(16.5,4.2*len(rows)),layout="constrained",squeeze=False,sharey="col")
+    for axes,groups in zip(grid,rows):
+        for ax,(frame,x,ylabel,title) in zip(axes,panels):
+            for name,color,animals in groups:
+                g=frame.loc[animals]
+                y,e=g.mean().values,g.sem().fillna(0).values
+                ax.plot(x,g.T.values,color=color if name else "#b8c6ce",lw=.7,alpha=.3 if name else .6)
+                ax.plot(x,y,"o-",color=color,lw=2,ms=5 if name else 6,label=name and f"{name} ({len(g)})")
+                ax.fill_between(x,y-e,y+e,color=color,alpha=.16,lw=0)
+            ax.set(xticks=np.arange(0,101,10),xlabel="Absolute contribution (% of cell maximum)",ylabel=ylabel,title=title)
+            ax.tick_params(labelleft=True)
+        axes[2].set_ylim(0,None)
+        if groups[0][0]:
+            axes[0].legend(title="Mice",loc="upper left")
     return fig,mice
 
 

@@ -21,7 +21,14 @@ SL468 and CM023 have old-direction DA in both sessions and new-direction DMD bal
 - **A4–6.** OLS is the main prediction model with ridge as a sensitivity check. A5 rebuilds matched pairs for each slope definition. A6 uses the original MATLAB plotScatterBar on total peak magnitude. Stable cells average 560 pA and random cells 630 pA. Whiskers describe cell variation around the mean. The notebook separately reports mouse-bootstrap intervals.
 - **A7.** The DMD terminal heatmaps vary window length at the endpoint and use Holm correction across 440 decile tests. A7f compares available and fixed cohorts for the three strength groups. A7g maps end offsets and deciles separately for 10- and 20-trial windows.
 - **A8.** Run 1,000 seeded random repeat partitions per stimulation level using the retained waveform cache. The heatmap reports the percentage of splits with new-direction bias in each band for ten mice. All ten have paired DA. Of six retaining old DA polarity, CM023 and SL468 favor the new task on at least 95% of splits in every band. The companion plots use mean signed contributions across splits.
-- **B3–4.** Rank absolute contribution within each cell. Strong covers the top 20%, intermediate the 40th–60th percentiles and weak the bottom 20%. Fractional rank overlap handles sparse cells. The two gaps remain in the total absolute current. B3a uses peak SI. For paired DA analyses rank and score on opposite sweep halves. B4e predicts DA with OLS and B4f reports exact rank tests.
+- **B3–4.** Rank absolute contribution within each cell. Strong covers the top 20%, intermediate the 40th–60th percentiles and weak the bottom 20%. Fractional rank overlap handles sparse cells. The two gaps remain in the total absolute current. B3a uses peak SI. For paired DA analyses rank and score on opposite sweep halves. B4a uses `trial_length` for the terminal DA slope in both the band scatters and decile plot. Mean signed DA uses up to 20 terminal trials. B4e predicts DA with OLS.
+
+### C · H4d–f and H6
+
+- `crossing.py` rebuilds each site's peaks from its QC sweeps, reruns the H4b minimum-crossing fit, and holds the hierarchical bootstrap (H4d), the split-repeat control (H4e) and the known-switching injection (H4f). `crossing_plots.py` draws them.
+- `virtual.py` is the fixed-sign generator of H6: latent inputs estimated from each site's detected events, same-cell baseline as background, three nulls with zero true switching, predictive checks, and the recovery runs. `virtual_plots.py` draws them.
+- Draws are seeded (`crossing.SEED`) and cached in `Results/ep_lhb` as `C_H4d_*`, `C_H4e_*`, `C_H4f_*` and `C_H6*` tables, each with a JSON fingerprint of its inputs and settings. A changed input or setting recomputes the table, which takes about 35 minutes in total on 11 cores. The 7,000 null experiments are 15 of those.
+- Synthetic checks are in `tests/test_ep_lhb_crossing.py`.
 
 ## How the files fit together
 
@@ -65,11 +72,26 @@ Shun_dmd_analysis contains extraction, sweep QC and descriptive spatial and mini
 
 - H1–H3 use continuous DA, cell-balanced summaries, split-repeat ranks, and actual pixel-box positions expressed in local stimulation-tile widths. The main results are in `C_composition.csv`, `C_correlations.csv`, `C_transition.csv` and `C_spatial.csv`.
 - H4 optimizes a balanced transport plan between a compressed random-control population and each recorded mouse. It is a direct feasibility fit. A rule fits when both the current mismatch (pA) and the sign-index mismatch are inside the repeat-half tolerance. `C_transport.csv` reports the joint mismatch ratio, the tolerances, cost components and crossing caps. Missing objectives indicate infeasibility. See `C_calibration.csv` for the alternative distance scales.
-- H5 takes each site's sign from its successful sweeps. A sweep is a success if its outward or inward peak 10–45 ms after the stimulus is more than 2 robust SD above the median peak of no-stimulus windows (65–100 ms) in the same map. Sites with at least three successes are kept. `C_success_sites.csv` and `C_success_mice.csv` hold the classifications, `C_success_bounds.csv` and `C_bounds.csv` the switching bounds, and `C_success_sensitivity.csv` the same comparison at other thresholds and success counts.
+- H5 takes each site's sign from its successful sweeps. A sweep is a success if its outward or inward peak 5–40 ms after the stimulus is more than 2 robust SD above the median peak of no-stimulus windows (65–100 ms) in the same map. Sites with at least three successes are kept. `C_success_sites.csv` and `C_success_mice.csv` hold the classifications, `C_success_bounds.csv` and `C_bounds.csv` the switching bounds, and `C_success_sensitivity.csv` the same comparison at other thresholds and success counts.
 - `C_validation.csv` compares held-out mouse log scores relative to the shared cell-count model. The sign fractions count positive net peaks, while the current-plane fits define dominance by the larger of the two extrema. The two definitions can disagree near equality.
 
 ## Notebook D · Spontaneous events and hotspots
 
 D reuses the source detector on the local baseline pools and compares it with independent, padded windows from the same cells. Run the notebook after `sites.py` and `minis.py`. The opening code cell has a `REFRESH` option for rebuilding the event caches. Select another animal, cell or start time in D1 to inspect the raw samples.
 
+D1b checks prominent unmarked peaks against all eligible recovery windows. D7 fits current and charge against final search depth within mice. D8 compares the three original amplitude estimates and overlays same-cell spontaneous histograms across all sites, depths and strength bands. The strength panels rank on the opposite repeat parity. The source notebook keeps extraction and baseline QC.
+
 Figures, matched window detections, per-cell and per-mouse comparisons, equivalence tests and repeat checks are saved under `Results/ep_lhb/mini_D`. The older feedback tables `D_intervals.csv` and `D_exact_histories.csv` remain in the parent directory for H6.
+
+### After changing a microscope depth marker
+
+A–D read the local sites export. The extraction script executes selected saved cells from Shun_dmd_analysis and reads the depth marker in the newest eligible results folder. Running that notebook interactively does not update the exports. For a depth-only change with the drive mounted, run these commands from the repository root before restarting D.
+
+```sh
+export PYTHONPATH="$PWD:$PYTHONPATH"
+python3 scripts/ep_lhb/dmd_source.py &&
+python3 scripts/ep_lhb/sites.py &&
+python3 scripts/ep_lhb/minis.py
+```
+
+Check the animal, cell, search_idx and final_depth in `Results/ep_lhb/sites.csv` and exclusions in `analysis_log_df.csv`. D invalidates its event caches when these site and QC exports change. Its REFRESH option alone cannot re-read the depth marker. D currently requires one retained map per cell. A BOTH marker can yield two maps and prevent D from running. The current minimum retained depth is 2. The marker selects among available repeated searches. The standard source falls back to the other recording if the preferred one is absent.

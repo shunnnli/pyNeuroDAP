@@ -68,7 +68,7 @@ def export(conditional, tr, polar, spatial, release, retention, peaks, pairs, qu
         rows.append(dict(family=family, subset=subset, x=x, y=y, **infer(data, x, y)))
 
     for sign, g in conditional.groupby('positive'):
-        for y in ['abs_q', 'absolute_contribution']:
+        for y in ['abs_q', 'abs_charge', 'absolute_contribution']:
             add('H1b', g, 'slope', y, 'positive' if sign else 'negative')
     for y in ['near2', 'repeated']:
         for x in ['slope', 'absolute', 'level', 'n']:
