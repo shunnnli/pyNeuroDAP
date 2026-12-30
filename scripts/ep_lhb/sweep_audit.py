@@ -19,6 +19,9 @@ def _paper(plot):
 
 RANK_LABELS = {**im.RANKS, 'charge': 'Summed absolute charge'}
 GRID = {'sd': [1.5, 2., 2.5, 3.], 'percentile': [90., 92.5, 95., 97.5]}
+# Both rules keep a sweep only for a crossing in this early part of the response window.
+# Hotspot versus null calls, and the saved H5 success counts, still use sw.RESPONSE_MS.
+SELECT_MS = (5., 25.)
 
 
 def _tag(method):
@@ -58,7 +61,7 @@ def audit(sd=2., method='sd'):
     for key,g in sites.groupby(im.LEVEL):
         m,_,c,_,_ = key
         parts = [(r,sw.trace(cache,r)) for r in g.itertuples()]
-        peaks = [sw.sweep_peaks(rec) for r,rec in parts]
+        peaks = [sw.sweep_peaks(rec,response=SELECT_MS) for r,rec in parts]
         def cuts(k):
             v = np.concatenate([p[k] for p in peaks])
             return _cutoffs(v, levels, method)
@@ -69,7 +72,9 @@ def audit(sd=2., method='sd'):
             null = (hn>oc)|(en>ic)
             if ref is not None:
                 np.testing.assert_allclose([oc[ref,0],ic[ref,0]], [r.out_cut,r.in_cut])
-                assert hit[ref].sum()==r.successes and null[ref].sum()==r.null_successes
+                # The saved counts were made on the full response window, so check them there.
+                fh,fe = sw.sweep_peaks(rec)[2:4]
+                assert ((fh>oc[ref,0])|(fe>ic[ref,0])).sum()==r.successes and null[ref].sum()==r.null_successes
             # Scan outside H5 as well, without preselecting responsive sweeps.
             for direction,signal,cut in [('Inward',-y,ic[j,0]),('Outward',y,oc[j,0])]:
                 edges = np.searchsorted(time,np.arange(-10,101)-1e-7)
@@ -166,7 +171,7 @@ def examples(waves,sd):
 
 
 @_paper
-def transitions(detail,sd):
+def transitions(detail,sd,method='sd'):
     """Retained sweeps only: quintile matrix, three-band matrix and the I + E scatter in one row."""
     g=detail[(detail.sd==sd)&(detail.hits>0)].copy()
     cell=[g.animal,g.cell]
@@ -221,7 +226,8 @@ def transitions(detail,sd):
     scatter.set(ylabel='Signed contribution',xlabel='I + E (pA)',title=f'{both.sum()} / {strong.sum()} high I + E are weak ({100*both.sum()/max(1,strong.sum()):.1f}%)')
     scatter.legend(handles=handles,title='Band = within-cell rank fifth (by count)',fontsize=7,title_fontsize=7,
                    loc='center left',bbox_to_anchor=(1.01,.5),frameon=False)
-    fig.suptitle(f'{len(g)} hotspots with ≥1 retained sweep    ·    Retained sweeps only    ·    H5 × {sd:g}')
+    rule=(f'H5 × {sd:g}' if method=='sd' else f'Control P{sd:g}')+f', {SELECT_MS[0]:g}–{SELECT_MS[1]:g} ms'
+    fig.suptitle(f'{len(g)} hotspots with ≥1 retained sweep    ·    Retained sweeps only    ·    {rule}')
     g.to_csv(OUT/'B_H5_identity.csv',index=False)
     export(fig,'transition')
 
@@ -366,7 +372,7 @@ def split_audit(detail,repeats=1000,seed=540,method='sd'):
         assert g.n_sweeps.eq(n).all()
         order=rng.random((repeats,n)).argsort(1)
         parts=[(r,sw.trace(cache,r)) for r in g.itertuples()]
-        peaks=[sw.sweep_peaks(rec)[2:] for r,rec in parts]
+        peaks=[sw.sweep_peaks(rec,response=SELECT_MS)[2:] for r,rec in parts]
         cuts=[]
         for k in (2,3):
             v=np.concatenate([p[k] for p in peaks])

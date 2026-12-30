@@ -708,17 +708,19 @@ def robust_sd(v):
     return 1.4826*np.median(abs(v-np.median(v)))
 
 
-def sweep_peaks(rec,smooth_ms=1.):
+def sweep_peaks(rec,smooth_ms=1.,response=None):
     """Level each sweep on its pre-stimulus median, smooth it, and take its extremes.
 
     Returns time, the smoothed sweeps, and the inhibitory and excitatory peak of every sweep in the
-    response window and in a control window of equal length with no stimulus.
+    response window and in a control window of equal length with no stimulus. `response` replaces the
+    response window only, for callers that select sweeps on a shorter window.
     """
     t=np.asarray(rec['time_ms'],float);y=np.asarray(rec['traces'],float)
     y=y-np.nanmedian(y[:,t<0],axis=1,keepdims=True)
     width=max(1,int(round(smooth_ms/np.median(np.diff(t)))))
     y=np.apply_along_axis(lambda v:np.convolve(v,np.ones(width)/width,mode='same'),1,y)
-    a=y[:,(t>=RESPONSE_MS[0])&(t<=RESPONSE_MS[1])];b=y[:,(t>=CONTROL_MS[0])&(t<=CONTROL_MS[1])]
+    lo,hi=RESPONSE_MS if response is None else response
+    a=y[:,(t>=lo)&(t<=hi)];b=y[:,(t>=CONTROL_MS[0])&(t<=CONTROL_MS[1])]
     return t,y,a.max(1),-a.min(1),b.max(1),-b.min(1)
 
 

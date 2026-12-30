@@ -38,7 +38,12 @@ def collect(rows, dec, rule, animal, cell, strength, q, si):
                      sd.mean() if n>=10 else np.nan,mu.mean()])
 
 
-def run(sites,traces):
+def run(sites,traces,percentile=None,select_ms=None,minimum=1):
+    """`percentile` replaces the saved H5 cutoffs with that percentile of each map's control peaks, per direction.
+
+    `select_ms` is the window a sweep must cross in to count as a success (default: the full response window).
+    `minimum` is the number of successes a site needs to enter the success-based rules.
+    """
     # Match the original QC hotspot IDs before considering any sweep-level successes.
     keys = [*im.LEVEL, "spot_idx", "spot_order"]
     original = pd.read_csv(OUT / "sites.csv")
@@ -54,12 +59,16 @@ def run(sites,traces):
         masks=np.array([a for a,_ in partitions(n)])
         assert np.array_equal(masks[1::2],~masks[::2])
         net,total,sign,hits=[],[],[],[]
+        if percentile is not None:
+            pooled=[sw.sweep_peaks(sw.trace(cache,r),response=select_ms) for r in g.itertuples()]
+            cuts=[np.percentile(np.concatenate([p[k] for p in pooled]),percentile) for k in (4,5)]
         for r in g.itertuples():
             rec=sw.trace(cache,r)
             t,y=rec["time_ms"],rec["traces"]
-            _,_,outward,inward,_,_=sw.sweep_peaks(rec)
-            hit=(outward>r.out_cut)|(inward>r.in_cut)
-            assert hit.sum()==r.successes
+            _,_,outward,inward,_,_=sw.sweep_peaks(rec,response=select_ms)
+            out_cut,in_cut=(r.out_cut,r.in_cut) if percentile is None else cuts
+            hit=(outward>out_cut)|(inward>in_cut)
+            assert percentile is not None or select_ms is not None or hit.sum()==r.successes
             # Slot 0 = all repeats. Slot 1 is masked below if no success.
             use=np.vstack([np.ones(n,bool),hit if hit.any() else np.ones(n,bool),masks])
             q=training_peaks(rec,use,ns)
@@ -75,10 +84,10 @@ def run(sites,traces):
                             *( [q[1],(i+e)[1],si[1]] if hit.any() else [np.nan]*3 )])
         q,u,si=[np.array(v).T for v in (net,total,sign)]
         hits=np.array(hits)
-        for rule,rank,score,minimum in [
-            ('sum_full',0,0,0),('net_full',0,0,0),('sum_matched',0,0,1),
-            ('sum_rank_hits',1,0,1),('sum_hits',1,1,1),('net_hits',1,1,1),('sum_hits3',1,1,3)]:
-            keep=hits>=minimum
+        for rule,rank,score,least in [
+            ('sum_full',0,0,0),('net_full',0,0,0),('sum_matched',0,0,minimum),
+            ('sum_rank_hits',1,0,minimum),('sum_hits',1,1,minimum),('net_hits',1,1,minimum),('sum_hits3',1,1,3)]:
+            keep=hits>=least
             strength=q if rule.startswith('net_') else u
             collect(rows,dec,rule,m,c,strength[[rank]][:,keep],q[[score]][:,keep],si[[score]][:,keep])
         other=np.arange(len(masks)) ^ 1
