@@ -23,6 +23,20 @@ SL468 and CM023 have old-direction DA in both sessions and new-direction DMD bal
 - **A8.** Run 1,000 seeded random repeat partitions per stimulation level using the retained waveform cache. The heatmap reports the percentage of splits with new-direction bias in each band for ten mice. All ten have paired DA. Of six retaining old DA polarity, CM023 and SL468 favor the new task on at least 95% of splits in every band. The companion plots use mean signed contributions across splits.
 - **B3–4.** Rank absolute contribution within each cell. Strong covers the top 20%, intermediate the 40th–60th percentiles and weak the bottom 20%. Fractional rank overlap handles sparse cells. The two gaps remain in the total absolute current. B3a uses peak SI. For paired DA analyses rank and score on opposite sweep halves. B4a uses `trial_length` for the terminal DA slope in both the band scatters and decile plot. Mean signed DA uses up to 20 terminal trials. B4e predicts DA with OLS.
 
+### Default site table
+
+- Notebooks A–D read hotspots through `retained.py`, which follows one pipeline (`unified.py`).
+  1. **Preprocess.** Each sweep minus its median over −30 to −1 ms, then a 1 ms boxcar, levelled once more so the smoothed baseline median is exactly zero. Selection and every value read this array.
+  2. **Hotspot versus null.** Unchanged: the source call on the mean of all sweeps. `sites.csv` and `qc_hotspot_trace_cache.pkl` stay as the all-sweep inputs.
+  3. **Kept sweeps.** A sweep is retained when its outward or inward peak in 5–25 ms exceeds the 90th percentile of the no-stimulus peaks (65–100 ms) pooled over the hotspots of its map, per direction. A crossing that follows a crossing of the same cutoff in −10 to 0 ms counts only when the response still exceeds the cutoff after the sweep is re-levelled on its median over −2 to 0 ms, that is, when it is a separate peak. A hotspot needs one retained sweep.
+  4. **Values.** I and E are the largest outward and inward sample of the retained mean over 0–50 ms, and the net peak is the largest plus the smallest sample over 5–50 ms. Peaks are single samples because the boxcar has already averaged over 1 ms. SI is (I − E)/(I + E) and contribution is the net peak over the summed absolute net peaks of the cell.
+- 1,618 of 1,987 hotspots and 4,634 of 19,271 sweeps remain, in 45 cells and 15 mice. `retained_trace_cache.pkl` holds the preprocessed retained sweeps.
+- Strength is the within-map rank of I + E on those sweeps. Ranks and scores use the same sweeps, with no repeat split. Weak, intermediate and strong are ranks 0–20%, 40–60% and 80–100%.
+- SL457 cell 10 is excluded at the source by its depth marker (fast spontaneous transients in 20% of its no-stimulus windows). Until the exports are rebuilt from the drive, the local tables in `Results/ep_lhb` have that cell removed by hand; the untouched copies are in `Results/ep_lhb/with_artifact_cells/`.
+- Notebook B's percentile detector analysis (`sweep_audit` with `method="percentile"`, `sweep_ranking.run` with `percentile`) notebook C's percentile success classification and the H6 generator (`virtual.py`: hits, event lists and the values of virtual sweeps) follow the same rule. The 2 SD rule keeps its own levelling and source measurements, as do the all-sweep and split-repeat analyses. `release_bands.py` still counts plain crossings on all sweeps.
+- Rebuild order after `dmd_source.py`: `sites.py`, `replay.py`, `minis.py`, `retained.py`, then the notebooks. `unified_check.py` holds the side-by-side comparison of the variants that led to this choice.
+- The observations table above and the B3–4 notes predate this rule. The notebooks hold the current numbers.
+
 ### C · H4d–f and H6
 
 - `crossing.py` rebuilds each site's peaks from its QC sweeps, reruns the H4b minimum-crossing fit, and holds the hierarchical bootstrap (H4d), the split-repeat control (H4e) and the known-switching injection (H4f). `crossing_plots.py` draws them.
@@ -61,6 +75,7 @@ python3 scripts/ep_lhb/searches.py
 python3 scripts/ep_lhb/sites.py
 python3 scripts/ep_lhb/replay.py
 python3 scripts/ep_lhb/minis.py
+python3 scripts/ep_lhb/retained.py
 python3 scripts/ep_lhb/run_notebooks.py
 ```
 

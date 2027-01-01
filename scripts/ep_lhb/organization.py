@@ -78,7 +78,8 @@ def sensitivity(w, groups):
 
 
 def organization(d, da):
-    cache = pd.read_pickle(OUT / "qc_hotspot_trace_cache.pkl")
+    import retained
+    cache = retained.cache()
     peaks = []
     for r in d.itertuples():
         rec = cache[r.animal,r.results_folder,r.cell,r.search_idx,r.final_depth,r.spot_order]
@@ -86,29 +87,33 @@ def organization(d, da):
         y = np.nanmean(rec["traces"],axis=0)[(t>=0)&(t<=50)]
         values = [abs(np.nanmin(y)), abs(np.nanmax(y))]
         for j in [0,1]:
+            # Halves exist only for sites with two or more retained sweeps. They calibrate repeat noise.
+            if len(rec["traces"]) < 2:
+                values.extend([np.nan, np.nan])
+                continue
             half = np.nanmean(rec["traces"][j::2],axis=0)[(t>=0)&(t<=50)]
             values.extend([abs(np.nanmin(half)), abs(np.nanmax(half))])
         peaks.append(values)
     z = d.copy()
     z[["inward","outward","in0","out0","in1","out1"]] = peaks
+    np.testing.assert_allclose(z.inward + z.outward, z.total_peak, atol=1e-8)
     z["total_peak"] = z.inward + z.outward
     z["difference"] = z.outward - z.inward
     np.testing.assert_allclose(z.difference/z.total_peak,z.peak_SI,atol=1e-8)
     z["polarization"] = z.peak_SI.abs()
     cols = ["inward","outward","total_peak","difference","peak_SI","polarization"]
     cell = z.groupby(CELL)[cols].mean()
-    # Each site can occupy different ranks on the two repeat halves.
+    # Rank by I + E within the cell and score the same retained-sweep peaks.
     for band,(lo,hi) in RANGES.items():
         prefix = "mid_" if band == "intermediate" else band + "_"
+        ranks = z.groupby(CELL).total_peak.rank(method="first")
+        n = z.groupby(CELL).total_peak.transform("size")
+        overlap = (ranks/n).clip(lo,hi) - ((ranks-1)/n).clip(lo,hi)
         for j in (0,1):
-            ranks = z.groupby(CELL)[f"q{j}"].transform(lambda v: v.abs().rank(method="first"))
-            n = z.groupby(CELL)[f"q{j}"].transform("size")
-            overlap = (ranks/n).clip(lo,hi) - ((ranks-1)/n).clip(lo,hi)
             z[f"{prefix}fraction{j}"] = overlap * n
-            for component,short in [("inward","in"),("outward","out")]:
-                score = z[f"{short}{1-j}"] * overlap / (hi-lo)
-                name = prefix + component
-                cell[name] = cell.get(name,0) + .5 * score.groupby([z[k] for k in CELL]).sum()
+        for component in ["inward","outward"]:
+            score = z[component] * overlap / (hi-lo)
+            cell[prefix + component] = score.groupby([z[k] for k in CELL]).sum()
         cell[prefix+"total_peak"] = cell[prefix+"outward"] + cell[prefix+"inward"]
         cell[prefix+"difference"] = cell[prefix+"outward"] - cell[prefix+"inward"]
     cell["balance"] = z.groupby(CELL).peak_contribution.sum()
@@ -166,18 +171,18 @@ def association_figure(m, table, columns, *, fit=False):
 
 def peak_plane(z,c):
     fig,axes=plt.subplots(4,4,figsize=(15,14),sharex=True,sharey=True,layout="constrained")
-    peaks=z[["inward","outward","in0","out0","in1","out1"]].to_numpy()
+    peaks=z[["inward","outward"]].to_numpy()
     low,high=peaks[peaks>0].min()*.8,peaks.max()*1.25
     for i,(prefix,band) in enumerate(BANDS.items()):
         for ax,(key,col) in zip(axes[i],PALETTE.items()):
             g=z[z.trajectory==key]
             v=c[c.trajectory==key].groupby("animal")[[prefix+"inward",prefix+"outward"]].mean()
             if prefix:
-                for j in (0,1):
-                    weights=g[f"{prefix}fraction{j}"]
-                    mask=weights>1e-10
-                    ax.scatter(g.loc[mask,f"in{1-j}"],g.loc[mask,f"out{1-j}"],
-                               s=12*weights[mask],color=col,alpha=.38,linewidths=0)
+                # Band membership and plotted peaks come from the same retained sweeps.
+                weights=g[f"{prefix}fraction0"]
+                mask=weights>1e-10
+                ax.scatter(g.loc[mask,"inward"],g.loc[mask,"outward"],
+                           s=24*weights[mask],color=col,alpha=.38,linewidths=0)
             else:
                 ax.scatter(g.inward,g.outward,s=8,color=col,alpha=.34,linewidths=0)
             ax.scatter(*v.to_numpy().T,marker="D",s=35,color=col,edgecolors="k",linewidths=.8)

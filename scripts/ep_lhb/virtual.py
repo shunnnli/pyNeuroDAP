@@ -4,7 +4,10 @@ A latent input is a pair of event processes at one site: inhibitory events and e
 events, each with a probability per sweep, a list of sizes and latencies, and a unitary
 waveform. Its sign is the sign of its noise-free expected waveform under C's peak definition.
 A virtual sweep is the events that occur plus a stretch of the same cell's own baseline
-recording. Everything downstream (mean waveform, peaks, tolerances, H4) is the real pipeline.
+recording. Everything downstream is the real pipeline (`unified.py`): sweeps are levelled and
+smoothed, retained when a peak in the selection window exceeds the percentile cut of the cell's own
+no-stimulus peaks and is not the tail of a pre-stimulus event, the mean of the retained sweeps gives
+I and E, and an input with no retained sweep is missing from its map.
 """
 from types import SimpleNamespace
 
@@ -16,17 +19,23 @@ import mini_events as me
 import switch_transport as st
 from analysis import OUT
 from sites import CELL, LEVEL
-from switching import RESPONSE_MS, CONTROL_MS, robust_sd
+from switching import CONTROL_MS, robust_sd
+import retained
+import unified as un
+
+RESPONSE_MS = retained.SELECT_MS  # sweeps are selected on this window
 
 DT = .1
 T = np.round(np.arange(1301) * DT - 30, 1)
-PRE = T < 0
+PRE = (T >= un.BASELINE_MS[0]) & (T <= un.BASELINE_MS[1])  # baseline of the unified preprocessing
+EARLY = (T >= un.PRESTIM_MS[0]) & (T <= un.PRESTIM_MS[1])
+ONSET = (T >= un.ONSET_MS[0]) & (T <= un.ONSET_MS[1])
 WIN = slice(300, 801)  # 0 to 50 ms, the peak window of C
 RESP = (T >= RESPONSE_MS[0]) & (T <= RESPONSE_MS[1])
 CTRL = (T >= CONTROL_MS[0]) & (T <= CONTROL_MS[1])
 R0, C0 = int(np.flatnonzero(RESP)[0]), int(np.flatnonzero(CTRL)[0])
 KERNEL = (100, 400)  # samples kept before and after an event's peak
-SD, MIN_SUCCESS = 2., 3
+PCT, MIN_SUCCESS = retained.PERCENTILE, 3
 GRADED = 50  # samples of smoothing for the graded remainder, 5 ms
 CAP = np.log(4.)  # largest within-sign change of a rate or a size in the plasticity nulls
 
@@ -39,22 +48,32 @@ def smooth(y, width=10):
 
 
 def sweep_stats(y):
-    """Level on the pre-stimulus median, smooth, and take peaks in the response and no-stimulus windows."""
+    """`unified.preprocess` on a stack of sweeps, with peaks in the response, pre-stimulus and no-stimulus windows."""
     y = y - np.median(y[..., PRE], axis=-1, keepdims=True)
     s = smooth(y)
-    a, b = s[..., RESP], s[..., CTRL]
-    return SimpleNamespace(level=y, inh=a.max(-1), exc=-a.min(-1), t_inh=a.argmax(-1) + R0, t_exc=a.argmin(-1) + R0,
-                           null_inh=b.max(-1), null_exc=-b.min(-1))
+    s = s - np.median(s[..., PRE], axis=-1, keepdims=True)
+    a, b, e = s[..., RESP], s[..., CTRL], s[..., EARLY]
+    return SimpleNamespace(level=y, smooth=s, inh=a.max(-1), exc=-a.min(-1), t_inh=a.argmax(-1) + R0, t_exc=a.argmin(-1) + R0,
+                           null_inh=b.max(-1), null_exc=-b.min(-1), pre_inh=e.max(-1), pre_exc=-e.min(-1),
+                           onset=np.median(s[..., ONSET], axis=-1))
+
+
+def counted(s, out_cut, in_cut):
+    """Outward and inward crossings that count under `unified.fresh_crossing`."""
+    hit_i = (s.inh > out_cut) & (~(s.pre_inh > out_cut) | (s.inh - s.onset > out_cut))
+    hit_e = (s.exc > in_cut) & (~(s.pre_exc > in_cut) | (s.exc + s.onset > in_cut))
+    return hit_i, hit_e
 
 
 def cut(v):
-    return np.median(v) + SD * robust_sd(v)
+    return np.percentile(v, PCT)
 
 
 def build(z, cap_artifacts=None):
     """Estimate the latent inputs, the unitary waveforms and the background of every cell."""
     z = z.reset_index(drop=True)
-    cache = pd.read_pickle(OUT / "qc_hotspot_trace_cache.pkl")
+    # All QC sweeps of every retained site, so that failures are modelled.
+    cache = pd.read_pickle(retained.FULL_CACHE)
     sweeps = [np.asarray(cache[k]["traces"], np.float32) for k in z[cx.KEYS].itertuples(index=False, name=None)]
     for k in z[cx.KEYS].head(3).itertuples(index=False, name=None):
         np.testing.assert_allclose(cache[k]["time_ms"], T, atol=1e-6)
@@ -62,14 +81,13 @@ def build(z, cap_artifacts=None):
     n = np.array([len(y) for y in sweeps])
     cell_id = z.groupby(CELL, sort=False).ngroup().to_numpy()
     cells = z.groupby(CELL, sort=False).first().index.tolist()
-    # Success cuts per map, exactly as in H5.
-    out_cut, in_cut = np.zeros(len(z)), np.zeros(len(z))
-    for _, g in z.groupby(LEVEL):
-        i = g.index.to_numpy()
-        out_cut[i] = cut(np.concatenate([stats[j].null_inh for j in i]))
-        in_cut[i] = cut(np.concatenate([stats[j].null_exc for j in i]))
-    hit_i = [s.inh > c for s, c in zip(stats, out_cut)]
-    hit_e = [s.exc > c for s, c in zip(stats, in_cut)]
+    # Success cuts per map, exactly as in the retained-sweep rule: the no-stimulus pool covers every
+    # hotspot of the map, including those with no retained sweep.
+    frame = pd.read_csv(OUT / "hotspot_metrics_df.csv")
+    _, pooled = retained.detect(frame, cache)
+    pooled = {tuple(r): pooled[i] for i, r in zip(frame.index, frame[cx.KEYS].itertuples(index=False, name=None))}
+    out_cut, in_cut = np.array([pooled[k] for k in z[cx.KEYS].itertuples(index=False, name=None)]).T
+    hit_i, hit_e = map(list, zip(*[counted(s, a, b) for s, a, b in zip(stats, out_cut, in_cut)]))
     k_i, k_e = np.array([h.sum() for h in hit_i]), np.array([h.sum() for h in hit_e])
     both = np.array([(a & b).sum() for a, b in zip(hit_i, hit_e)])
     null_i = np.array([(s.null_inh > c).mean() for s, c in zip(stats, out_cut)])
@@ -155,8 +173,9 @@ def build(z, cap_artifacts=None):
             limit.append(np.median(size) + cap_artifacts * robust_sd(size))
     whole = mu["inh", "inh"] + mu["exc", "exc"] + rest
     latent = np.sign(np.abs(whole.max(1)) - np.abs(whole.min(1)))
+    full = np.array([peaks(y) for y in sweeps]).sum(1)
     table = z[cx.KEYS + ["spot_idx", "trajectory", "outward", "inward", "peak_SI"]].assign(
-        cell_id=cell_id, n=n, p_inh=p["inh"], p_exc=p["exc"], k_inh=k_i, k_exc=k_e, both=both,
+        cell_id=cell_id, n=n, out_cut=out_cut, in_cut=in_cut, full_sum=full, p_inh=p["inh"], p_exc=p["exc"], k_inh=k_i, k_exc=k_e, both=both,
         amp_inh=[e[:, 0].mean() for e in events["inh"]], amp_exc=[e[:, 0].mean() for e in events["exc"]],
         null_inh=cell_null["inh"], null_exc=cell_null["exc"], graded=keep, latent=latent)
     mice = {a: [g.index.to_numpy() for _, g in d.groupby(CELL, sort=False)] for a, d in table.groupby("animal")}
@@ -362,17 +381,46 @@ def peaks(y):
     return abs(m.max()), abs(m.min())
 
 
-def measure(v, sweeps):
-    """C's measurements on virtual sweeps: full-repeat and alternate-half I and E peaks."""
-    full = np.array([peaks(y) for y in sweeps])
-    even = np.array([peaks(y[0::2]) for y in sweeps])
-    odd = np.array([peaks(y[1::2]) for y in sweeps])
-    return v.assign(outward=full[:, 0], inward=full[:, 1], out0=even[:, 0], in0=even[:, 1], out1=odd[:, 0], in1=odd[:, 1])
+def retained_sweeps(v, sweeps, cuts=None):
+    """Retained-sweep mask of every input. Cuts default to the percentile of each cell's own no-stimulus peaks."""
+    s = sweep_stats(np.concatenate(sweeps))
+    site = np.repeat(np.arange(len(v)), [len(y) for y in sweeps])
+    if cuts is None:
+        cell = v.groupby(CELL, sort=False).ngroup().to_numpy()[site]
+        a, b = np.zeros(len(site)), np.zeros(len(site))
+        for c in np.unique(cell):
+            k = cell == c
+            a[k], b[k] = cut(s.null_inh[k]), cut(s.null_exc[k])
+    else:
+        a, b = np.asarray(cuts[0])[site], np.asarray(cuts[1])[site]
+    return s, site, a, b
+
+
+def measure(v, sweeps, cuts=None):
+    """C's measurements on virtual sweeps: I and E peaks of the mean retained sweep, and of its halves.
+
+    An input with no retained sweep has no measurement. Halves need two retained sweeps.
+    `full_sum` is I + E of the mean of all sweeps, which the hotspot re-detection rule uses.
+    """
+    s, site, a, b = retained_sweeps(v, sweeps, cuts)
+    hit = np.logical_or(*counted(s, a, b))
+    rows, at = [], 0
+    for raw in sweeps:
+        k = hit[at:at + len(raw)]
+        y = s.smooth[at:at + len(raw)][k]  # values are read from the preprocessed sweeps
+        at += len(raw)
+        rows.append([*(peaks(y) if len(y) else (np.nan, np.nan)),
+                     *(peaks(y[0::2]) if len(y) > 1 else (np.nan, np.nan)),
+                     *(peaks(y[1::2]) if len(y) > 1 else (np.nan, np.nan)), int(k.sum())])
+    r = np.array(rows)
+    full = np.array([peaks(y) for y in sweeps]).sum(1)
+    return v.assign(outward=r[:, 0], inward=r[:, 1], out0=r[:, 2], in0=r[:, 3], out1=r[:, 4], in1=r[:, 5],
+                    kept_sweeps=r[:, 6].astype(int), full_sum=full)
 
 
 def tolerances(maps):
     """The repeat-half tolerances and site noise of st.fit, recomputed for a set of virtual mice."""
-    d = [st.distance(st.cloud(g, 0), st.cloud(g, 1), True) for g in maps]
+    d = [st.distance(st.cloud(g, 0), st.cloud(g, 1), True) for g in maps if g.out0.notna().any()]
     noise = pd.concat(maps).assign(e=lambda h: abs(h.out0 - h.out1) + abs(h.in0 - h.in1)).groupby(CELL).e.median().groupby(level=0).median().median()
     tol, si_tol = np.median(np.array(d), axis=0)
     return float(tol), float(si_tol), float(noise)
@@ -505,10 +553,11 @@ def experiment(G, da, table, spec, seed):
         sweeps = simulate(G, v, rng)
     v = measure(v, sweeps).assign(truth=truth, switched=switched)
     v["wrong"] = np.sign(v.outward - v.inward) != v.truth
-    kept = np.ones(len(v), bool)
+    # An input enters its map only with a retained sweep, as in the recordings.
+    kept = v.outward.notna().to_numpy()
     if spec.get("selection", "conditioned") == "redetect":
         host = G.z.cell_id.to_numpy()[v.parent.to_numpy()]
-        kept = (v.outward + v.inward).to_numpy() > spec["cut"][host, np.minimum(v.n.to_numpy(), spec["cut"].shape[1] - 1)]
+        kept &= v.full_sum.to_numpy() > spec["cut"][host, np.minimum(v.n.to_numpy(), spec["cut"].shape[1] - 1)]
     groups = {a: g for a, g in v[kept].groupby("animal") if len(g) >= 2}
     tol, si_tol, noise = tolerances(list(groups.values()))
     controls = [a for a in groups if a.startswith("control")]
@@ -541,19 +590,14 @@ CHECKS = {"null_rate": "No-stimulus success rate (% of sweeps)", "inhibitory": "
           "split": "Even and odd halves disagree in sign (% of sites)", "yield3": "Sites with ≥3 successes (%)"}
 
 
-def summarise(v, sweeps):
+def summarise(v, sweeps, cuts=None):
     """Mouse-level summaries of sweeps and maps. Sites count equally in a cell, cells in a mouse."""
-    s = sweep_stats(np.concatenate(sweeps))
-    site = np.repeat(np.arange(len(v)), [len(y) for y in sweeps])
-    cell = v.groupby(CELL, sort=False).ngroup().to_numpy()[site]
-    hit_i, hit_e = np.zeros(len(site), bool), np.zeros(len(site), bool)
-    null = np.zeros(len(site))
-    for c in np.unique(cell):
-        k = cell == c
-        a, b = cut(s.null_inh[k]), cut(s.null_exc[k])
-        hit_i[k], hit_e[k] = s.inh[k] > a, s.exc[k] > b
-        null[k] = (s.null_inh[k] > a) | (s.null_exc[k] > b)
+    s, site, a, b = retained_sweeps(v, sweeps, cuts)
+    hit_i, hit_e = counted(s, a, b)
+    null = ((s.null_inh > a) | (s.null_exc > b)).astype(float)
     count = np.bincount(site, minlength=len(v))
+    measured = v.outward.notna().to_numpy()
+    halves = (v.out0.notna() & v.out1.notna()).to_numpy()
 
     def per_site(x, where=None):
         if where is None:
@@ -564,9 +608,10 @@ def summarise(v, sweeps):
         rate_inh=100 * per_site(hit_i), rate_exc=100 * per_site(hit_e), both=100 * per_site(hit_i & hit_e),
         amp_inh=per_site(s.inh, hit_i), amp_exc=per_site(s.exc, hit_e),
         lat_inh=per_site(T[s.t_inh], hit_i), lat_exc=per_site(T[s.t_exc], hit_e), null_rate=100 * per_site(null),
-        inhibitory=v.outward.to_numpy(), excitatory=v.inward.to_numpy(), share_inh=100. * (v.outward > v.inward).to_numpy(),
+        inhibitory=v.outward.to_numpy(), excitatory=v.inward.to_numpy(),
+        share_inh=np.where(measured, 100. * (v.outward > v.inward).to_numpy(), np.nan),
         abs_si=np.abs(cx.signed_index(v.outward, v.inward)).to_numpy(),
-        split=100. * (np.sign(v.out0 - v.in0) != np.sign(v.out1 - v.in1)).to_numpy(),
+        split=np.where(halves, 100. * (np.sign(v.out0 - v.in0) != np.sign(v.out1 - v.in1)).to_numpy(), np.nan),
         yield3=100. * (np.bincount(site, weights=hit_i | hit_e, minlength=len(v)) >= MIN_SUCCESS))
     return d.groupby(CELL).mean().groupby(level=0).mean()
 
@@ -581,9 +626,10 @@ def own_map(G, animals=None):
 
 
 def observed_summary(G, sweeps):
-    v = measure(own_map(G), sweeps)
+    cuts = (G.z.out_cut.to_numpy(), G.z.in_cut.to_numpy())
+    v = measure(own_map(G), sweeps, cuts)
     np.testing.assert_allclose(v.outward, G.z.outward, rtol=1e-4, atol=1e-4)
-    return summarise(v, sweeps)
+    return summarise(v, sweeps, cuts)
 
 
 def predictive_draw(G, da, table, seed):
@@ -617,7 +663,7 @@ RECOVERY_LEVELS = (.02, .05, .10, .20, .30, .50, 1.0)
 
 
 def stamp(G, **settings):
-    return cx.fingerprint(G.z.rename(columns={"n": "n_sweeps"}), dict(settings, kernel=KERNEL, sd=SD, cap=CAP, response_ms=RESPONSE_MS, control_ms=CONTROL_MS,
+    return cx.fingerprint(G.z.rename(columns={"n": "n_sweeps"}), dict(settings, kernel=KERNEL, percentile=PCT, rule=retained.RULE, cap=CAP, response_ms=RESPONSE_MS, control_ms=CONTROL_MS,
                           limit=None if G.limit is None else np.round(G.limit, 3).tolist()))
 
 

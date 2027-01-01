@@ -31,7 +31,7 @@ def generator_figure(G, sweeps, animal="SL455", cell=2, seed=cx.SEED):
     expected = vt.waveform(G, v)
     latent, measured = net(expected), (m.outward - m.inward).to_numpy()
     ten = (v.n == 10).to_numpy()
-    wrong = (np.sign(latent) != np.sign(measured)) & (latent != 0) & ten
+    wrong = (np.sign(latent) != np.sign(measured)) & (latent != 0) & ten & np.isfinite(measured)
     weak = np.where(wrong if wrong.any() else ten & (latent != 0), np.abs(latent), np.inf).argmin()
     picks = [("Strong inhibitory input", np.where(ten, np.abs(expected.max(1)), -1).argmax()),
              ("Strong excitatory input", np.where(ten, np.abs(expected.min(1)), -1).argmax()),
@@ -68,7 +68,7 @@ def generator_figure(G, sweeps, animal="SL455", cell=2, seed=cx.SEED):
         r = v.parent[j]
         s = vt.sweep_stats(sweeps[r])
         ax = fig.add_subplot(grid[1, c])
-        draw(ax, sweeps[r], s.inh > cut_i, s.exc > cut_e,
+        draw(ax, sweeps[r], *vt.counted(s, cut_i, cut_e),
              f"Recorded · {kind}\nI {G.z.outward[r]:.1f}, E {G.z.inward[r]:.1f} pA · measured sign {name[int(np.sign(G.z.outward[r] - G.z.inward[r]))]}")
         if c == 0:
             ax.set_ylabel("Current (pA)")
@@ -277,9 +277,11 @@ def shared_check(G, sweeps, shared, original, observed, animal="SL455", cell=2):
     rows = []
     for name, data, color in [('Peak draws',original,GRAY), ('Shared gain',shared,TEAL)]:
         stats = cohort_stats(data)
-        assert not stats.missing.any() and not stats.realised.any()
+        # A small map can lose every input when none has a retained sweep. Those maps are counted, not fitted.
+        assert not stats.realised.any()
         result = vt.tail(stats.maximum, reference)
-        rows.append(dict(model=name, tolerance=stats.tolerance.median(), sign_error=stats.wrong.mean(), **result))
+        rows.append(dict(model=name, tolerance=stats.tolerance.median(), sign_error=stats.wrong.mean(),
+                         missing_maps=int(stats.missing.sum()), **result))
         x = np.sort(100*stats.maximum)
         ax.step(np.r_[0,x], np.linspace(1,0,len(x)+1), where='post', color=color, lw=2,
                 label=f"{name} · p {result['p']:.3f}")

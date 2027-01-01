@@ -19,9 +19,15 @@ RULES = {'M1':'M1 · inhibitory only','M1a':'M1a · inhibitory only, stop before
          'M6c':'M6c · both currents, flexible fixed sign'}
 PRICE_TITLES = {'Magnitude':'Magnitude\nshare of starting current moved','Fraction':'Fraction\nshare of sites changed beyond noise',
                 'Both':'Both\nmagnitude + 0.1 × fraction'}
+RESTRICTED = {'30–90%': (.30, .90), '40–60%': (.40, .60)}
+
+
 def cloud(g, half=None, k=10, *, band=None):
     """Compress each polarity separately by weighted Lloyd iterations with deterministic seeds."""
     cols=['outward','inward'] if half is None else ['out'+str(half),'in'+str(half)]
+    if half is not None:
+        # Repeat halves need two retained sweeps.
+        g=g.dropna(subset=cols)
     x=g[cols].to_numpy()
     w=1/g.groupby(CELL).cell.transform('size').to_numpy()
     w/=pd.Series(w,index=g.index).groupby(g.animal).transform('sum').values
@@ -29,9 +35,9 @@ def cloud(g, half=None, k=10, *, band=None):
     points=[]; mass=[]
     if band is not None:
         from mini_depth import band_weights
-        # Rank the initial controls by full-repeat absolute contribution.
-        kwargs = {'ranges': {'30–90%': (.30, .90)}} if band == ('30–90%',) else {}
-        ranked = band_weights(g.assign(q0=g.q, q1=g.q), **kwargs)
+        # Rank the initial controls by I + E on retained sweeps.
+        kwargs = {'ranges': {band[0]: RESTRICTED[band[0]]}} if band[0] in RESTRICTED else {}
+        ranked = band_weights(g, **kwargs)
         fraction = ranked.loc[ranked.parity == 1, list(band)].sum(axis=1).to_numpy()
         mobile = []
     for sign in [-1,0,1]:
@@ -198,7 +204,8 @@ def fit(z,da):
     def both(pairs):
         return np.mean([distance(u,v,True) for u,v in pairs],axis=0)
     for m,g in groups.items():
-        calibration.append(('Repeat halves',m,*both([(cloud(g,0),cloud(g,1))])))
+        # A mouse needs a site with two retained sweeps to have repeat halves.
+        if g.out0.notna().any(): calibration.append(('Repeat halves',m,*both([(cloud(g,0),cloud(g,1))])))
         cs=[cloud(h) for _,h in g.groupby(CELL)]
         if len(cs)>1: calibration.append(('Within mouse',m,*both(combinations(cs,2))))
         if m in controls.animal.values:
@@ -232,16 +239,16 @@ def overview(cal, res):
     return mismatch_plot(x.T, x.index)
 
 
-def restricted_overview(res, restricted):
+def restricted_overview(res, restricted, band='30–90%'):
     """Keep the full mouse grid and show how many mice fit under each rule."""
     order = res.sort_values('slope').animal.unique()
-    d = restricted[restricted.band=='30–90%']
+    d = restricted[restricted.band==band]
     x = d.pivot(index='animal', columns='model', values='ratio').loc[order, MODELS]
     counts = (restricted.assign(ok=restricted.ratio<=1+1e-6)
               .groupby(['model','band']).ok.sum().unstack())
-    labels = [f"{m}\n{counts.at[m,'all']} → {counts.at[m,'30–90%']}" for m in MODELS]
+    labels = [f"{m}\n{counts.at[m,'all']} → {counts.at[m,band]}" for m in MODELS]
     fig=mismatch_plot(x,labels)
-    fig.axes[0].set_title('Only ranks 30–90% can move   ·   mice within tolerance out of 10, all → restricted',pad=40)
+    fig.axes[0].set_title(f'Only I + E ranks {band} can move   ·   mice within tolerance out of 10, all → restricted',pad=40)
     return fig
 
 
@@ -462,10 +469,10 @@ def restricted_fit(z, da, res):
     targets = {m: cloud(z[z.animal == m]) for m in da.animal}
     tol, si_tol, noise = res.iloc[0][['tolerance', 'si_tolerance', 'noise']]
     rows = []
-    for band in ['all', '30–90%']:
+    for band in ['all', *RESTRICTED]:
         source, movable = (cloud(controls), None) if band == 'all' else cloud(controls, band=(band,))
         share = 1. if movable is None else source[1][movable].sum()
-        np.testing.assert_allclose(share, 1 if band == 'all' else .6)
+        np.testing.assert_allclose(share, 1 if band == 'all' else np.diff(RESTRICTED[band])[0])
         for model in MODELS:
             for animal, target in targets.items():
                 e = edges(source, target, model, noise, movable=movable)
@@ -487,6 +494,6 @@ def restricted_fit(z, da, res):
     full=res.query("price=='Both' and cap==1").set_index(['animal','model']).ratio
     pairs=result.pivot(index=['animal','model'],columns='band',values='ratio')
     np.testing.assert_allclose(pairs['all'],full.loc[pairs.index],atol=1e-6)
-    assert (pairs['30–90%'] >= pairs['all']-1e-6).all()
+    assert (pairs['30–90%'] >= pairs['all']-1e-6).all() and (pairs['40–60%'] >= pairs['30–90%']-1e-6).all()
     result.to_csv(OUT/'C_restricted.csv', index=False)
     return result

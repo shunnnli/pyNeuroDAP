@@ -119,20 +119,17 @@ def middle_panel(d):
         edges=np.linspace(0,1,len(g)+1)
         for band,(lo,hi) in RANGES.items():
             weights=np.diff(np.clip(edges,lo,hi))/(hi-lo)
-            # Full peak SI matches B3a. Cross-check polarity on held-out repeats.
-            order=np.argsort(abs(g.q.to_numpy()),kind="stable")
+            # Rank by I + E and score on the same retained sweeps.
+            order=np.argsort(g.total_peak.to_numpy(),kind="stable")
             si=g.peak_SI.to_numpy()[order]
-            scores=[]
-            for rank,score in [("q0","q1"),("q1","q0")]:
-                idx=np.argsort(abs(g[rank].to_numpy()),kind="stable")
-                scores.append(weights@np.sign(g[score].to_numpy()[idx]))
+            scores=[weights@np.sign(g.q.to_numpy()[order])]
             rows.append(dict(zip(LEVEL,key),trajectory=g.trajectory.iloc[0],band=band,
                              peak=weights@si,absolute=weights@abs(si),held=np.mean(scores)))
     a=pd.DataFrame(rows).groupby(["trajectory","band",*CELL])[["peak","absolute","held"]].mean()
     z=a.groupby(["trajectory","band","animal"]).mean().reset_index()
     z.to_csv(OUT/"C_trajectory_sign.csv",index=False)
     fig,axes=plt.subplots(1,3,figsize=(15,4.5),layout="constrained")
-    for ax,col,title in zip(axes,["peak","absolute","held"],["Mean peak SI","Mean |peak SI|","Held-out polarity (−1 to +1)"]):
+    for ax,col,title in zip(axes,["peak","absolute","held"],["Mean peak SI","Mean |peak SI|","Net peak polarity (−1 to +1)"]):
         ax.axvspan(.55,1.45,color="#e8edf2",alpha=.7)
         for i,(k,name,c) in enumerate(zip(ORDER,["Random","Middle","DA decrease","DA increase"],COLORS)):
             t=z[z.trajectory==k].pivot(index="animal",columns="band",values=col)[["weak","intermediate","strong"]]
@@ -170,7 +167,7 @@ def exposure_panel(sites,profile,paired):
             ax.scatter(g.trials,100*g[col],color=c,s=36)
             for row in g.itertuples():
                 ax.annotate(row.animal,(row.trials,100*getattr(row,col)),xytext=(3,4),textcoords="offset points",fontsize=7)
-    axes[0].set(xlabel="Absolute contribution (% of cell maximum)",ylabel="Fraction agreeing with cell",title="By patch-session cue count",ylim=(0,1.04))
+    axes[0].set(xlabel="I + E (% of cell maximum)",ylabel="Fraction agreeing with cell",title="By patch-session cue count",ylim=(0,1.04))
     axes[0].legend(fontsize=8)
     for ax,col,title in zip(axes[1:],["whole","others"],["Whole-cell reference","Exclude the focal site"]):
         p=exact_rank_p(q.trials,q[col])
@@ -232,7 +229,7 @@ def drive_panel(sites):
                 ax.plot(x,g.T.values,color=color if name else "#b8c6ce",lw=.7,alpha=.3 if name else .6)
                 ax.plot(x,y,"o-",color=color,lw=2,ms=5 if name else 6,label=name and f"{name} ({len(g)})")
                 ax.fill_between(x,y-e,y+e,color=color,alpha=.16,lw=0)
-            ax.set(xticks=np.arange(0,101,10),xlabel="Absolute contribution (% of cell maximum)",ylabel=ylabel,title=title)
+            ax.set(xticks=np.arange(0,101,10),xlabel="I + E (% of cell maximum)",ylabel=ylabel,title=title)
             ax.tick_params(labelleft=True)
         axes[2].set_ylim(0,None)
         if groups[0][0]:
@@ -252,6 +249,6 @@ def envelope_panel(d):
             ax.fill_betweenx(edges,np.r_[x-w,x-w[-1]],np.r_[x+w,x+w[-1]],step="post",color=c,alpha=.22)
         ax.axhline(0,lw=.7,color=".55")
         ax.set(title=f"{name}  ·  n = {g.animal.nunique()}  ·  {len(g)} sites",xticks=range(0,101,10),ylim=(-1.06,1.06))
-    fig.supxlabel("Absolute contribution (% of cell maximum)")
+    fig.supxlabel("I + E (% of cell maximum)")
     fig.supylabel("Hotspot peak SI")
     return fig

@@ -227,12 +227,12 @@ def interval(v, draws=5000, seed=cx.SEED):
 def split_example(P, sites, animal="CM020", cell=2, seed=cx.SEED):
     """Sweeps, two disjoint halves and their SI for a clearly signed and a near-balanced site.
 
-    Selection, from sites of this cell with ten repeats: the clearly signed site is the one with
+    Selection, from sites of this cell with at least four retained sweeps: the clearly signed site is the one with
     the largest I + E among sites whose halves never disagree. The near-balanced site is the one
     with the largest I + E among sites whose halves disagree in at least 40% of splits.
     """
     d = sites[(sites.animal == animal) & (sites.cell == cell)]
-    full = d[d.n == d.n.max()].assign(total=lambda v: v.outward + v.inward)
+    full = d[d.n >= min(4, d.n.max())].assign(total=lambda v: v.outward + v.inward)
     picks = [("Clearly signed", full[full.disagree == 0].total.idxmax()),
              ("Near balanced", full[full.disagree >= .4].total.idxmax())]
     rng = np.random.default_rng(cx.seeds(seed, 1, 6)[0])
@@ -245,7 +245,8 @@ def split_example(P, sites, animal="CM020", cell=2, seed=cx.SEED):
     for k in np.unique(P.n[rows]):
         take = rows[P.n[rows] == k]
         orders.update(zip(take, rng.random((len(take), int(k))).argsort(1)))
-    cache = pd.read_pickle(cx.OUT / "qc_hotspot_trace_cache.pkl")
+    import retained
+    cache = retained.cache()
     fig = plt.figure(figsize=(16, 8), layout="constrained")
     grid = fig.add_gridspec(2, 4, width_ratios=[1, 1, 1, 1.25])
     for i, (kind, row) in enumerate(picks):
@@ -261,8 +262,8 @@ def split_example(P, sites, animal="CM020", cell=2, seed=cx.SEED):
             color = TEAL if k in parts[0] else PURPLE if k in parts[1] else GRAY
             ax.plot(t[keep], y[k, keep] - k * shift, color=color, lw=.8)
         ax.axvline(0, color="k", lw=.5, ls=":")
-        ax.set(xlabel="Time from stimulus (ms)", yticks=[], ylabel=f"{len(y)} repeats, first at top")
-        ax.set_title(f"{kind} · I + E = {P.z.outward[row] + P.z.inward[row]:.1f} pA\nevery recorded sweep", fontsize=10)
+        ax.set(xlabel="Time from stimulus (ms)", yticks=[], ylabel=f"{len(y)} retained sweeps, first at top")
+        ax.set_title(f"{kind} · I + E = {P.z.outward[row] + P.z.inward[row]:.1f} pA\nevery retained sweep", fontsize=10)
         ax.spines["left"].set_visible(False)
         for c, (part, name, color, si) in enumerate([(parts[0], "Half A", TEAL, sa[j]), (parts[1], "Half B", PURPLE, sb[j])]):
             ax = fig.add_subplot(grid[i, 1 + c], sharey=None)
@@ -280,7 +281,8 @@ def split_example(P, sites, animal="CM020", cell=2, seed=cx.SEED):
     ax = fig.add_subplot(grid[:, 3])
     for lo, hi in [((-1, 0), (0, 1)), ((0, 1), (-1, 0))]:
         ax.fill_between(lo, hi[0], hi[1], color=ORANGE, alpha=.12, lw=0)
-    differ = np.sign(sa) != np.sign(sb)
+    split = np.isfinite(sa) & np.isfinite(sb)
+    differ = (np.sign(sa) != np.sign(sb)) & split
     ax.scatter(sa[~differ], sb[~differ], s=22, color=GRAY, label="Same sign in both halves")
     ax.scatter(sa[differ], sb[differ], s=26, color=ORANGE, label="Opposite signs")
     for kind, row in picks:
@@ -291,7 +293,7 @@ def split_example(P, sites, animal="CM020", cell=2, seed=cx.SEED):
     ax.axhline(0, color="k", lw=.5)
     ax.axvline(0, color="k", lw=.5)
     ax.set(xlim=(-1, 1), ylim=(-1, 1), xlabel="Peak SI in half A", ylabel="Peak SI in half B", aspect="equal")
-    ax.set_title(f"{animal} cell {cell} · one random split of every site\n{differ.mean():.0%} of {len(d)} sites change sign between halves", fontsize=10)
+    ax.set_title(f"{animal} cell {cell} · one random split of every site\n{differ[split].mean():.0%} of {int(split.sum())} sites with two or more retained sweeps change sign between halves", fontsize=10)
     ax.legend(frameon=False, fontsize=8.5, loc="upper left")
     return fig
 
@@ -337,11 +339,11 @@ def split_population(sites, da):
     axs[0, 1].set(xlabel="Within-cell rank of I + E", ylabel="Halves disagree in sign (% of splits)",
                   title="By site strength\nrank uses all repeats, including the ones being split")
 
-    ten = sites[sites.n == 10]
+    ten = sites[sites.n >= 4]
     by_count = pd.DataFrame({c: mouse_mean(ten, f"disagree_{c}") for c in cx.COUNTS})
     summary["count"] = lines(axs[1, 0], by_count, np.array(cx.COUNTS), [str(c) for c in cx.COUNTS])
     axs[1, 0].set(xlabel="Sweeps averaged in each half", ylabel="Halves disagree in sign (% of splits)",
-                  title=f"By repeat count · {len(ten)} sites with ten repeats\nthe recorded maps average ten sweeps, beyond this curve")
+                  title=f"By repeat count · {len(ten)} sites with ≥4 retained sweeps\nlarger halves use only the sites that have enough sweeps")
 
     ax = axs[1, 1]
     random, drift = mouse_mean(sites, "disagree").reindex(mice) * 100, mouse_mean(sites, "drift_disagree").reindex(mice) * 100
@@ -360,6 +362,8 @@ def split_population(sites, da):
 def half_map_plot(half, sites, da):
     """Raw disagreement of identified sites against the H4 minimum crossing between half maps."""
     order = list(da.sort_values("slope").animal)
+    # A mouse with no site of two or more retained sweeps has no half maps.
+    order = [m for m in order if m in set(half.animal)]
     mice = [*order, *sorted(set(half.animal) - set(order))]
     full = half[half.per_half == 0]
     g = full.groupby("animal")

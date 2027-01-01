@@ -1,4 +1,4 @@
-"""Mouse-level strength, repeat-split sensitivity and DMD timing analyses."""
+"""Mouse-level strength and DMD timing analyses. Strength is the within-map rank of I + E."""
 
 from collections import Counter
 from functools import lru_cache
@@ -65,15 +65,14 @@ def signed_profiles(z, sign="peak_SI"):
 
 
 def folds(s):
-    """Score in the opposite sweep half, ordered by the first half's absolute peak."""
-    for key, g in s.dropna(subset=["q0", "q1"]).groupby(LEVEL):
+    """Retained-sweep net peaks of each map, ordered by summed peaks I + E. No repeat split."""
+    for key, g in s.groupby(LEVEL):
         if len(g) < 2:
             continue
-        for j in [0, 1]:
-            order = np.argsort(abs(g[f"q{j}"].to_numpy()), kind="stable")
-            q = g[f"q{1 - j}"].to_numpy()[order]
-            if abs(q).sum() > 0:
-                yield key, q
+        order = np.argsort(g.total_peak.to_numpy(), kind="stable")
+        q = g.q.to_numpy()[order]
+        if abs(q).sum() > 0:
+            yield key, q
 
 
 def rank_profiles(s):
@@ -137,7 +136,7 @@ def rank_correlations(df, by="quartile", value="contribution", repeats=2000):
 def removal_scan(s, paired, steps=range(0, 81, 10), draws=500):
     """Recompute remaining balance, comparing to equal-count random deletion.
 
-    A common random ordering per site is used across sweep halves and thresholds.
+    Sites are removed in I + E order. A common random ordering per site is used across thresholds.
     """
     rng = np.random.default_rng(SEED)
     data = paired.sort_values("animal")
@@ -154,22 +153,20 @@ def removal_scan(s, paired, steps=range(0, 81, 10), draws=500):
         raise ValueError("Expected one retained search level per cell")
     cell_results = []
     ids = []
-    # q0 and q1 in original spot order let each random draw delete identical sites.
-    for key, g in (
-        s[s.animal.isin(data.animal)].dropna(subset=["q0", "q1"]).groupby(LEVEL)
-    ):
+    # q in original spot order lets each random draw delete identical sites.
+    for key, g in s[s.animal.isin(data.animal)].groupby(LEVEL):
         if key not in parts:
             continue
         qs = parts[key]
-        if len(qs) != 2:
-            raise ValueError("Both sweep halves required")
+        if len(qs) != 1:
+            raise ValueError("Expected one I + E ordering per map")
         n = len(g)
         remove = np.minimum(
             n - 1, np.floor(n * np.asarray(steps) / 100 + 0.5).astype(int)
         )
         scores = []
         for j, q in enumerate(qs):
-            random = g[f"q{1 - j}"].to_numpy()[permutations[key]]
+            random = g.q.to_numpy()[permutations[key]]
             ordered = np.vstack([q, q[::-1], random])
             sums = np.cumsum(ordered, axis=1)[:, n - remove - 1]
             totals = np.cumsum(abs(ordered), axis=1)[:, n - remove - 1]
@@ -413,13 +410,13 @@ RANGES = {"strong": (0.8, 1.0), "intermediate": (0.4, 0.6), "weak": (0.0, 0.2)}
 def range_scores(s, *, peak_sign=False, full=False):
     """Fractional rank boundaries, identical to aggregating the specified deciles."""
     rows = []
-    cols = ["q"] if full or peak_sign else ["q0", "q1"]
-    for key, g in s.dropna(subset=cols).groupby(LEVEL):
+    # Rank and score on the same retained sweeps. `full` is kept for older calls.
+    for key, g in s.groupby(LEVEL):
         n = len(g)
         edges = np.linspace(0, 1, n + 1)
-        for rank in cols:
-            order = np.argsort(abs(g[rank].to_numpy()), kind="stable")
-            q = g[cols[-1 - cols.index(rank)]].to_numpy()[order]
+        for _ in [0]:
+            order = np.argsort(g.total_peak.to_numpy(), kind="stable")
+            q = g.q.to_numpy()[order]
             if not abs(q).sum():
                 continue
             row = dict(zip(LEVEL, key))

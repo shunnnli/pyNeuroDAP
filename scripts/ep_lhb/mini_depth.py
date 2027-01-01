@@ -127,12 +127,16 @@ def paired_figure(pairs, stats):
 
 
 def band_weights(sites, ranges=RANGES):
-    """Score each sweep using ranks learned from the opposite repeat parity."""
+    """Fractional band membership by within-cell rank of I + E on retained sweeps.
+
+    Ranks and scores use the same sweeps. Both parities carry the same weights, so callers that
+    merge on sweep parity keep working.
+    """
     rows = []
     for train in (0, 1):
-        values = sites['q'+str(train)].abs()
+        values = sites['total_peak']
         if not np.isfinite(values).all():
-            raise ValueError('Missing split-repeat contribution')
+            raise ValueError('Missing I + E')
         w = sites[CELL+['spot_idx']].copy()
         w['parity'] = 1-train
         by_cell = w.assign(value=values).groupby(CELL).value

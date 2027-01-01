@@ -160,6 +160,7 @@ def test_decile_rank_is_distinct_from_relative_magnitude():
             results_folder="f",
             group="reward",
             peak_contribution=[-0.1, -0.1, 0.8],
+            total_peak=[1.0, 1.0, 8.0],
             peak_SI=[-0.2, -0.1, 0.9],
             search_idx=1,
             final_depth=2,
@@ -267,6 +268,8 @@ def test_strength_windows_and_disjoint_odd_tails():
             "final_depth": 2,
             "q0": [10, 1, 2, 3, 4],
             "q1": [-1, 2, 3, 10, 4],
+            "q": [-1, 2, 3, 10, 4],
+            "total_peak": [10, 1, 2, 3, 4],
         }
     )
     v = dm.held_tails(s, 0.5, cap_half=True).iloc[0]
@@ -274,7 +277,8 @@ def test_strength_windows_and_disjoint_odd_tails():
     assert v.weak == pytest.approx(((2 + 3) / 20 + (10 + 1) / 20) / 2)
     bins = hd.rank_profiles(s)
     assert set(bins.quartile) == {1, 2, 3, 4}
-    assert bins.contribution.sum() == pytest.approx((1 + 18 / 20) / 2)
+    # Ranked by I + E and scored on the same sweeps, the four bins hold every site once.
+    assert bins.contribution.sum() == pytest.approx(18 / 20)
 
 
 def test_dmd_scan_and_random_deletion_control():
@@ -306,6 +310,8 @@ def test_dmd_scan_and_random_deletion_control():
             final_depth=2,
             q0=rng.normal(size=40),
             q1=rng.normal(size=40),
+            q=rng.normal(size=40),
+            total_peak=rng.uniform(1, 9, size=40),
         )
     )
     removals = hd.removal_scan(s, paired, steps=[0, 50], draws=20)
@@ -325,8 +331,8 @@ def test_sign_source_and_rank_mass():
             cell=1,
             search_idx=1,
             final_depth=2,
-            q0=[1.0, 2.0, 3.0, 4.0],
-            q1=[1.0, 2.0, 3.0, 4.0],
+            q=[1.0, 2.0, 3.0, 4.0],
+            total_peak=[1.0, 2.0, 3.0, 4.0],
             peak_contribution=[0.1, 0.2, 0.3, 0.4],
             hotspot_sign=[-0.99, 0.4, 0.5, 0.7],
             peak_SI=[0.1, 0.2, 0.3, 0.4],
@@ -422,6 +428,7 @@ def test_strength_ranges_match_deciles_and_handle_small_maps():
             q0=[-9.0, 1.0, 2.0, 3.0],
             q1=[-8.0, 1.0, 2.0, 4.0],
             q=[-8.0, 1.0, 2.0, 4.0],
+            total_peak=[8.0, 1.0, 2.0, 4.0],
             peak_SI=[-1.0, 1.0, 0.4, 0.3],
         )
     )
@@ -525,13 +532,15 @@ def test_rank_thirds_and_ties():
         org.ranked([0, np.nan, 1])
 
 
-def test_organization_cancellation_and_held_out_rank(tmp_path, monkeypatch):
+def test_organization_cancellation_and_strength_rank(tmp_path, monkeypatch):
     import organization as org
+    import retained
 
     monkeypatch.setattr(org, "OUT", tmp_path)
+    monkeypatch.setattr(retained, "CACHE", tmp_path / "qc_hotspot_trace_cache.pkl")
     d = pd.DataFrame(dict(animal="m", results_folder="f", cell=1, search_idx=2,
                           final_depth=3, spot_order=[0, 1], peak_SI=[.5, -.5],
-                          peak_contribution=[.5, -.5], q0=[1, -1], q1=[1, -1],
+                          peak_contribution=[.5, -.5], total_peak=[4., 4.],
                           trajectory="stable"))
     cache = {("m", "f", 1, 2, 3, i): dict(time_ms=np.array([0, 50, 60]),
              traces=np.tile(np.array([-1, 3, 100]) * sign, (2, 1)))
@@ -542,8 +551,7 @@ def test_organization_cancellation_and_held_out_rank(tmp_path, monkeypatch):
     assert cells.balance.iloc[0] == 0
     assert mice.loc["m", "polarization"] == mice.loc["m", "cancellation"] == .5
     assert mice.loc["m", "mid_difference"] == pytest.approx(0)
-    # The two half ranks agree. The stronger site is the negative one.
-    d["q0"] = d["q1"] = [1, -2]
+    # Equal I + E. The first-listed site takes the lower rank, so the stronger site is the negative one.
     _, cells, mice = org.organization(d, da)
     assert cells.peak_SI.iloc[0] == 0
     assert mice.loc["m", "strong_difference"] == pytest.approx(-2)
@@ -645,9 +653,9 @@ def test_calibration_distance_never_uses_updated_sites():
 def test_band_restriction_preserves_source_geometry_and_fixed_weight():
     import switch_transport as st
     g = pd.DataFrame(dict(animal=['a']*5,results_folder='r',cell=1,
-                          q=[1,2,3,4,-5],spot_idx=range(5),
+                          q=[1,2,3,4,-5],spot_idx=range(5),total_peak=[3.,4.,5.,6.,7.],
                           outward=[2.,3.,4.,5.,1.],inward=[1.,1.,1.,1.,6.]))
-    for band, share in [(('strong',),.2),(('strong','intermediate'),.4),(('30–90%',),.6)]:
+    for band, share in [(('strong',),.2),(('strong','intermediate'),.4),(('30–90%',),.6),(('40–60%',),.2)]:
         source, mobile = st.cloud(g,band=band)
         assert source[1][mobile].sum() == pytest.approx(share)
         assert st.distance(source, st.cloud(g)) == pytest.approx(0)
@@ -691,14 +699,14 @@ def test_energy_at_best_match(tmp_path, monkeypatch):
     monkeypatch.setattr(st, 'OUT', tmp_path)
     monkeypatch.setattr(st, 'MODELS', ['M6'])
     z = pd.DataFrame(dict(animal=['a','b'],results_folder='r',cell=1,
-                          q=[1.,4.],spot_idx=1,trajectory=['random','up'],
+                          q=[1.,4.],spot_idx=1,trajectory=['random','up'],total_peak=[3.,6.],
                           outward=[2.,5.],inward=[1.,1.]))
     da = pd.DataFrame(dict(animal=['b'], slope=[.1]))
     res = pd.DataFrame(dict(animal=['b'], model='M6',price='Both',cap=1,
                             tolerance=1.,si_tolerance=1.,noise=2.,ratio=0.))
     d = st.restricted_fit(z,da,res)
-    np.testing.assert_allclose(d.ratio,[0,1.2],atol=1e-7)
-    np.testing.assert_allclose(d.Both,[1.1,.66],atol=1e-7)
+    np.testing.assert_allclose(d.ratio,[0,1.2,2.4],atol=1e-7)
+    np.testing.assert_allclose(d.Both,[1.1,.66,.22],atol=1e-7)
 
 
 def test_visibility_free_sign_domain_and_minimum_replacement():

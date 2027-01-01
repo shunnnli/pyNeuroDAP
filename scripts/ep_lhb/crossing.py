@@ -23,8 +23,9 @@ ZERO = 1e-6  # crossing weights below this are numerical zero
 
 
 def load_traces(z):
-    """QC sweeps of every site in the peak window, in the row order of z."""
-    cache = pd.read_pickle(OUT / "qc_hotspot_trace_cache.pkl")
+    """Retained sweeps of every site in the peak window, in the row order of z."""
+    import retained
+    cache = retained.cache()
     out = []
     for key in z[KEYS].itertuples(index=False, name=None):
         rec = cache[key]
@@ -52,6 +53,9 @@ def verify(z, traces):
         w[1, 0::2] = 1 / len(range(0, n, 2))
         w[2, 1::2] = 1 / max(1, len(range(1, n, 2)))
         i, e = peaks(y, w)
+        if n < 2:
+            # A single retained sweep has no repeat halves.
+            i[1:], e[1:] = np.nan, np.nan
         full.append((i[0], e[0])), even.append((i[1], e[1])), odd.append((i[2], e[2]))
     np.testing.assert_allclose(np.array(full), z[["outward", "inward"]].to_numpy(), atol=1e-8)
     np.testing.assert_allclose(np.array(even), z[["out0", "in0"]].to_numpy(), atol=1e-8)
@@ -204,6 +208,8 @@ def recalibrate(P, frames, rng):
     for f in frames:
         o0, i0, o1, i1 = split(P, f.row.to_numpy(), rng)
         h = f.assign(out0=o0, in0=i0, out1=o1, in1=i1)
+        if not np.isfinite(o0 + o1).any():
+            continue  # no site of this mouse has two retained sweeps
         dist.append(st.distance(st.cloud(h, 0), st.cloud(h, 1), True))
         noise.append(h.assign(e=abs(h.out0 - h.out1) + abs(h.in0 - h.in1)).groupby(CELL).e.median().median())
     d = np.median(np.array(dist), axis=0)
@@ -343,6 +349,8 @@ def split_site(y, splits, rng):
             for j in range(len(SI_EDGES) - 1):
                 row[f"bin_n_{j}"] = int((valid & (where == j)).sum())
                 row[f"bin_x_{j}"] = int((valid & (where == j) & (a != b)).sum())
+    if h == 0:
+        return row  # one retained sweep cannot be split
     # First against last repeats. The middle sweep is left out when the count is odd.
     first, last = np.arange(h)[None], np.arange(n - h, n)[None]
     i0, e0, i1, e1 = _halves(y, np.c_[first, last], h)
@@ -369,8 +377,12 @@ def half_map_task(P, animal, size, n, seed):
     """Minimum crossing between two half maps of one mouse, for n random splits."""
     rng = np.random.default_rng(seed)
     rows = np.concatenate(P.cells[animal])
+    # Only sites with two or more retained sweeps have halves.
+    rows = rows[P.n[rows] >= 2]
     z = P.z.iloc[rows]
     out = []
+    if not len(rows):
+        return pd.DataFrame(out)
     for _ in range(n):
         ia, ea, ib, eb = split(P, rows, rng, size)
         a = st.cloud(frame(z.animal.to_numpy(), z.cell.to_numpy(), ia, ea).assign(results_folder=z.results_folder.to_numpy()))

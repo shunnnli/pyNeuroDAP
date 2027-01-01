@@ -5,6 +5,7 @@ import functools
 import matplotlib.pyplot as plt
 import figures as fp
 from sweep_ranking import im, sw, source, training_peaks, collect, OUT
+import unified as un
 
 
 def _paper(plot):
@@ -18,7 +19,7 @@ def _paper(plot):
 
 
 RANK_LABELS = {**im.RANKS, 'charge': 'Summed absolute charge'}
-GRID = {'sd': [1.5, 2., 2.5, 3.], 'percentile': [90., 92.5, 95., 97.5]}
+GRID = {'sd': [1.5, 2., 2.5, 3.], 'percentile': [87.5, 90., 92.5, 95., 97.5]}
 # Both rules keep a sweep only for a crossing in this early part of the response window.
 # Hotspot versus null calls, and the saved H5 success counts, still use sw.RESPONSE_MS.
 SELECT_MS = (5., 25.)
@@ -38,6 +39,42 @@ def _cutoffs(v, levels, method):
     if method == 'percentile':
         return np.percentile(v, levels)[:,None]
     return np.median(v) + np.asarray(levels)[:,None]*sw.robust_sd(v)
+
+
+def _sweeps(rec, method):
+    """Time, smoothed sweeps and the response and control peaks of one record.
+
+    The percentile rule is the default pipeline and reads the unified preprocessing. The SD rule keeps
+    the levelling of `switching.sweep_peaks`, which its saved cutoffs were made with.
+    """
+    if method != 'percentile':
+        return sw.sweep_peaks(rec, response=SELECT_MS)
+    t, y = un.preprocess(rec)
+    return (t, y, *un.window_peaks(t, y, SELECT_MS), *un.window_peaks(t, y, un.CONTROL_MS))
+
+
+def _hits(time, y, h, e, oc, ic, method):
+    """Kept sweeps at every level (rows). The percentile rule discounts tails of pre-stimulus events."""
+    if method != 'percentile':
+        return (h>oc)|(e>ic)
+    return np.stack([un.kept(time, y, o, i, SELECT_MS) for o, i in zip(oc[:,0], ic[:,0])])
+
+
+def _values(rec, time, y, use, ns, method):
+    """Net peak, I + E, peak SI and rectified charge of the mean of each subset of sweeps in `use`."""
+    dt = np.median(np.diff(time))/1000
+    if method == 'percentile':
+        i, a, q = un.measure_masks(time, y, use)
+        z = use.astype(float) @ y[:,(time>=0)&(time<=50)] / use.sum(1)[:,None]
+    else:
+        # training_peaks checks its first two rows against the source, so pad with all-sweep rows.
+        pad = np.ones((1, use.shape[1]), bool)
+        q = training_peaks(rec, np.vstack([pad, use, pad]), ns)[1:-1]
+        t = rec['time_ms']
+        z = use.astype(float) @ rec['traces'][:,(t>=0)&(t<=50)] / use.sum(1)[:,None]
+        i, a = abs(z.max(1)), abs(z.min(1))
+    # Outward plus inward charge of the mean trace over 0–50 ms, in pC. Signs cannot cancel.
+    return np.column_stack([q, i+a, (i-a)/(i+a), abs(z).sum(1)*dt])
 
 
 def audit(sd=2., method='sd'):
@@ -61,14 +98,14 @@ def audit(sd=2., method='sd'):
     for key,g in sites.groupby(im.LEVEL):
         m,_,c,_,_ = key
         parts = [(r,sw.trace(cache,r)) for r in g.itertuples()]
-        peaks = [sw.sweep_peaks(rec,response=SELECT_MS) for r,rec in parts]
+        peaks = [_sweeps(rec,method) for r,rec in parts]
         def cuts(k):
             v = np.concatenate([p[k] for p in peaks])
             return _cutoffs(v, levels, method)
         oc,ic = cuts(4),cuts(5)
         values = []
         for (r,rec),(time,y,h,e,hn,en) in zip(parts,peaks):
-            hit = (h>oc)|(e>ic)
+            hit = _hits(time,y,h,e,oc,ic,method)
             null = (hn>oc)|(en>ic)
             if ref is not None:
                 np.testing.assert_allclose([oc[ref,0],ic[ref,0]], [r.out_cut,r.in_cut])
@@ -89,15 +126,9 @@ def audit(sd=2., method='sd'):
                     decisions.append([label,r.spot_idx,k+1,h[k],e[k],oc[j,0],ic[j,0],flag])
             # Exclude empty masks from all ranks and scores.
             valid = hit.any(1)
-            use = np.vstack([np.ones(len(h),bool),hit[valid],np.ones(len(h),bool)])
-            q = training_peaks(rec,use,ns)[1:-1]
-            t = rec['time_ms']
-            z = use[1:-1].astype(float) @ rec['traces'][:,(t>=0)&(t<=50)] / use[1:-1].sum(1)[:,None]
-            i,a = abs(z.max(1)),abs(z.min(1))
-            # Outward plus inward charge of the mean trace over 0–50 ms, in pC. Signs cannot cancel.
-            charge = abs(z).sum(1)*np.median(np.diff(t))/1000
             v = np.full((len(levels),4),np.nan)
-            v[valid] = np.column_stack([q,i+a,(i-a)/(i+a),charge])
+            if valid.any():
+                v[valid] = _values(rec,time,y,hit[valid],ns,method)
             values.append(v)
             for l,d in enumerate(levels):
                 details.append([d,m,c,r.spot_idx,len(h),hit[l].sum(),null[l].sum(),r.q,r.total_peak,*v[l]])
@@ -232,9 +263,34 @@ def transitions(detail,sd,method='sd'):
     export(fig,'transition')
 
 
+def _point_pvalues(ax, panel):
+    """Keep labels in curve order and clear of coincident markers."""
+    from itertools import combinations
+    colors=dict(zip(im.BANDS,im.COLORS))
+    ax.margins(x=.09)
+    for x,group in panel.groupby('sd'):
+        group=group.dropna(subset=['rho','p']).sort_values('rho')
+        y=group.rho.to_numpy()
+        if not len(y):
+            continue
+        options=np.arange(-.98,1.,.03)
+        options=options[(abs(options[:,None]-y)>.135).all(axis=1)]
+        choices=np.array(list(combinations(options,len(y))))
+        choices=choices[(np.diff(choices,axis=1)>.155).all(axis=1)]
+        labels=choices[np.argmin(((choices-y)**2).sum(1))]
+        for h,r in zip(labels,group.itertuples()):
+            color=colors[r.band]
+            label='p<.001' if r.p<.001 else f'p={r.p:.3f}'
+            ax.annotate(label,(x,r.rho),xytext=(x,h),ha='center',va='center',
+                        fontsize=8.5,color=color,fontweight='bold' if r.p<.05 else 'normal',
+                        bbox=dict(boxstyle='round,pad=.1',fc='white',ec='none',alpha=.9),
+                        arrowprops=dict(arrowstyle='-',color=color,lw=.7,shrinkB=5)
+                        if abs(h-r.rho)>.22 else None)
+
+
 @_paper
 def sensitivity(stats,sd,*,comparison=None,unrestricted=False,name="sensitivity",title="Same sweeps for rank and score",
-                all_sweeps=True,xlabel='H5 multiplier',ranks=('net','sum')):
+                all_sweeps=True,xlabel='H5 multiplier',ranks=('net','sum'),point_p=False):
     """`all_sweeps=False` drops the dashed all-sweep curves and their table rows. `ranks` picks the rows."""
     stats=stats[stats['rank'].str.replace('_all','').isin(ranks)]
     scale=len(ranks)/2
@@ -309,7 +365,9 @@ def sensitivity(stats,sd,*,comparison=None,unrestricted=False,name="sensitivity"
                         cell.get_text().set_color(im.COLORS[(r-1)//len(kinds)])
                     elif probs[r-1][c]<.05:
                         cell.set_facecolor('#ffedb9')
-            ax.set(ylim=(-1.06,1.06),xticks=sorted(stats.sd.unique()),xlabel=xlabel)
+            if point_p:
+                _point_pvalues(ax,stats[(stats['rank']==rank)&(stats.panel==p)])
+            ax.set(ylim=(-1.10,1.10) if point_p else (-1.06,1.06),xticks=sorted(stats.sd.unique()),xlabel=xlabel)
             if row==0:
                 ax.set_title(panel_title)
         axes[row][0].set_ylabel(RANK_LABELS[rank]+'\nSpearman ρ')
@@ -372,14 +430,14 @@ def split_audit(detail,repeats=1000,seed=540,method='sd'):
         assert g.n_sweeps.eq(n).all()
         order=rng.random((repeats,n)).argsort(1)
         parts=[(r,sw.trace(cache,r)) for r in g.itertuples()]
-        peaks=[sw.sweep_peaks(rec,response=SELECT_MS)[2:] for r,rec in parts]
+        peaks=[_sweeps(rec,method) for r,rec in parts]
         cuts=[]
-        for k in (2,3):
+        for k in (4,5):
             v=np.concatenate([p[k] for p in peaks])
             cuts.append(_cutoffs(v,levels,method))
         by_level=[[] for _ in levels]
-        for (r,rec),(h,e,_,_) in zip(parts,peaks):
-            hits=(h>cuts[0])|(e>cuts[1])
+        for (r,rec),(time,y,h,e,_,_) in zip(parts,peaks):
+            hits=_hits(time,y,h,e,cuts[0],cuts[1],method)
             np.testing.assert_array_equal(hits.sum(1), counts.loc[(m,c,r.spot_idx)].values)
             valid=np.flatnonzero(hits.sum(1)>=2)
             if not len(valid):
@@ -389,12 +447,7 @@ def split_audit(detail,repeats=1000,seed=540,method='sd'):
             whole=masks[:, :, 0].any(axis=2)
             flat=np.vstack([masks.reshape(-1,n),whole.reshape(-1,n)])
             use,inverse=np.unique(flat,axis=0,return_inverse=True)
-            q=training_peaks(rec,use,ns)
-            t=rec['time_ms']
-            z=use.astype(float) @ rec['traces'][:,(t>=0)&(t<=50)] / use.sum(1)[:,None]
-            i,a=abs(z.max(1)),abs(z.min(1))
-            charge=abs(z).sum(1)*np.median(np.diff(t))/1000
-            result=np.column_stack([q,i+a,(i-a)/(i+a),charge])[inverse.ravel()]
+            result=_values(rec,time,y,use,ns,method)[inverse.ravel()]
             vals=result.reshape(-1,4)
             split=vals[:-whole.shape[0]*2].reshape(len(valid),2,2*repeats,4)
             base=vals[-whole.shape[0]*2:].reshape(len(valid),2,1,4)

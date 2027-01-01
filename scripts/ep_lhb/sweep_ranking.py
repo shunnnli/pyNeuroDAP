@@ -4,6 +4,7 @@ import pandas as pd
 import intermediate_maps as im
 from analysis import OUT
 from release_bands import training_peaks, partitions, sw, source
+import unified as un
 
 TITLES = {
     "sum_full": "All sweeps   ·   rank by I + E",
@@ -42,6 +43,9 @@ def run(sites,traces,percentile=None,select_ms=None,minimum=1):
     """`percentile` replaces the saved H5 cutoffs with that percentile of each map's control peaks, per direction.
 
     `select_ms` is the window a sweep must cross in to count as a success (default: the full response window).
+    With `percentile`, successes and their values follow the default pipeline of `unified.py`: one
+    preprocessing, crossings separate from pre-stimulus events, single-sample peaks of the smoothed mean.
+    The all-sweep and split rules keep the source measurements of the original site table.
     `minimum` is the number of successes a site needs to enter the success-based rules.
     """
     # Match the original QC hotspot IDs before considering any sweep-level successes.
@@ -60,8 +64,8 @@ def run(sites,traces,percentile=None,select_ms=None,minimum=1):
         assert np.array_equal(masks[1::2],~masks[::2])
         net,total,sign,hits=[],[],[],[]
         if percentile is not None:
-            pooled=[sw.sweep_peaks(sw.trace(cache,r),response=select_ms) for r in g.itertuples()]
-            cuts=[np.percentile(np.concatenate([p[k] for p in pooled]),percentile) for k in (4,5)]
+            pooled=[un.window_peaks(*un.preprocess(sw.trace(cache,r)),un.CONTROL_MS) for r in g.itertuples()]
+            cuts=[np.percentile(np.concatenate([p[k] for p in pooled]),percentile) for k in (0,1)]
         for r in g.itertuples():
             rec=sw.trace(cache,r)
             t,y=rec["time_ms"],rec["traces"]
@@ -69,6 +73,9 @@ def run(sites,traces,percentile=None,select_ms=None,minimum=1):
             out_cut,in_cut=(r.out_cut,r.in_cut) if percentile is None else cuts
             hit=(outward>out_cut)|(inward>in_cut)
             assert percentile is not None or select_ms is not None or hit.sum()==r.successes
+            if percentile is not None:
+                smooth=un.preprocess(rec)
+                hit=un.kept(*smooth,out_cut,in_cut,select_ms or sw.RESPONSE_MS)
             # Slot 0 = all repeats. Slot 1 is masked below if no success.
             use=np.vstack([np.ones(n,bool),hit if hit.any() else np.ones(n,bool),masks])
             q=training_peaks(rec,use,ns)
@@ -76,6 +83,10 @@ def run(sites,traces,percentile=None,select_ms=None,minimum=1):
             i,e=abs(z.max(1)),abs(z.min(1))
             si=(i-e)/(i+e)
             np.testing.assert_allclose([q[0],(i+e)[0],si[0]],[r.q,r.total_peak,r.peak_SI],atol=1e-8)
+            if percentile is not None and hit.any():
+                i1,e1,q1=un.measure_masks(smooth[0],smooth[1],hit)
+                q[1],i[1],e[1]=q1[0],i1[0],e1[0]
+                si=(i-e)/(i+e)
             net.append(q)
             total.append(i+e)
             sign.append(si)

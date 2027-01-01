@@ -84,13 +84,14 @@ def test_depth_inference_counts_mice_and_requires_multiple_depths():
         cell_depth(sites.assign(final_depth=[2,3,3,2,4,3]))
 
 
-def test_split_rank_weights_only_use_other_parity_and_split_ties():
+def test_rank_weights_use_summed_peaks_for_both_parities_and_split_ties():
     from mini_depth import band_weights
     sites = pd.DataFrame(dict(animal='x', results_folder='r', cell=1, spot_idx=range(5),
-                              q0=[-9,9,4,3,1], q1=[1,2,3,4,-5]))
+                              total_peak=[9,9,4,3,1]))
     weights = band_weights(sites)
-    np.testing.assert_allclose(weights.query('parity==1').strong, [.5,.5,0,0,0])
-    np.testing.assert_allclose(weights.query('parity==0').strong, [0,0,0,0,1])
+    for parity in (0, 1):
+        np.testing.assert_allclose(weights.query('parity==@parity').strong, [.5,.5,0,0,0])
+        np.testing.assert_allclose(weights.query('parity==@parity').weak, [0,0,0,0,1])
     np.testing.assert_allclose(weights.groupby('parity')[['strong','intermediate','weak']].sum(), 1)
 
 
@@ -137,7 +138,7 @@ def test_outward_band_analysis_uses_all_peaks():
     for animal in ('a','b'):
         key=dict(animal=animal,results_folder='r',cell=1)
         for spot in range(5):
-            sites.append(dict(**key,spot_idx=spot,q0=spot+1,q1=spot+1))
+            sites.append(dict(**key,spot_idx=spot,total_peak=spot+1))
             for sweep in range(2):
                 rows.append(dict(**key,spot_idx=spot,sweep=sweep,kind='hotspot',
                                  positive=85 if spot==4 else 10))

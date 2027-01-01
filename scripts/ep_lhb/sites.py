@@ -420,12 +420,13 @@ def joint_state(s):
 def strength_profiles(s, sign="peak_SI"):
     """Decile ranks and relative contribution address different questions."""
     z = s.copy()
+    # Strength is I + E of the retained-sweep mean. Magnitude stays the share of absolute net drive.
     z["magnitude"] = z.peak_contribution.abs()
     groups = z.groupby(CELL)
-    z["percent"] = 100 * z.magnitude / groups.magnitude.transform("max")
+    z["percent"] = 100 * z.total_peak / groups.total_peak.transform("max")
     z["bin"] = np.minimum(9, np.floor(z.percent / 10)) * 10 + 5
     n = groups.magnitude.transform("size")
-    rank = groups.magnitude.rank(method="first")
+    rank = groups.total_peak.rank(method="first")
     k = np.ceil(0.1 * n)
     z["tail"] = np.select(
         [(n >= 2) & (rank <= k), (n >= 2) & (rank > n - k)],

@@ -238,9 +238,15 @@ def test_no_stimulus_rate_counts_each_sweep_with_either_peak_once():
     y = np.zeros((10, len(vt.T)))
     y[[0,2], 1020:1040] = 5
     y[[1,2], 1120:1140] = -5
-    y[:, 500:520] = 2
-    d = vt.summarise(vt.measure(v, [y]), [y])
+    y[:, 400:420] = 2
+    # Fixed cuts isolate the counting from the percentile rule.
+    cuts = (np.array([1.]), np.array([1.]))
+    m = vt.measure(v, [y], cuts)
+    assert m.kept_sweeps.iloc[0] == 10 and m.outward.iloc[0] == pytest.approx(2)
+    d = vt.summarise(m, [y], cuts)
     assert d.loc['M','null_rate'] == pytest.approx(30)
+    # With no retained sweep the input has no measurement.
+    assert vt.measure(v, [y], (np.array([9.]), np.array([9.]))).outward.isna().all()
 
 
 def test_shared_gain_scales_both_parts_of_the_response_together():

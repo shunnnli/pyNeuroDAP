@@ -1,4 +1,4 @@
-"""H5c. Cross-fit hotspot rank and event measurements on complementary repeats."""
+"""H5c. Release rate and success size by I + E rank. Shared split helpers for notebook B."""
 from itertools import combinations
 
 import numpy as np
@@ -42,11 +42,16 @@ def weights(net):
     return w
 
 
-def held_out(peaks, test, sd=2., min_success=3):
-    """Learn H5 thresholds only from the scoring half's no-stimulus windows."""
+def held_out(peaks, test, sd=None, min_success=3, percentile=90.):
+    """Release rate above the no-stimulus rate and mean success peak, on the sweeps in `test`.
+
+    A success exceeds the `percentile`th percentile of the map's no-stimulus peaks (or median plus
+    `sd` robust SD when `sd` is given).
+    """
     h, e, hn, en = peaks[:, :, test]
     def detect(a, background):
-        cutoff = np.median(background) + sd * sw.robust_sd(background)
+        cutoff = (np.percentile(background, percentile) if sd is None
+                  else np.median(background) + sd * sw.robust_sd(background))
         hit = a > cutoff
         return hit, hit.mean(1) - (background > cutoff).mean(1)
     out_hit, outward = detect(h, hn)
@@ -86,38 +91,30 @@ def training_peaks(rec, masks, ns):
     return net
 
 
-def map_scores(records, ns):
-    """Rank only on training sweeps. Share each partition across the entire map."""
+def map_scores(records, strength):
+    """Rank by retained-sweep I + E and score release on all QC sweeps of the same sites. No split."""
+    import retained
     n = len(records[0]['traces'])
     if any(len(rec['traces']) != n for rec in records):
         raise ValueError('Repeat IDs must match within a map')
-    peaks = np.stack([sw.sweep_peaks(rec)[2:] for rec in records], axis=1)
-    # Include an all-site reference processed with the identical held-out detector.
-    num = np.zeros((len(BANDS)+1, len(METRICS)))
-    den = np.zeros_like(num)
-    masks = np.array([train for train, _ in partitions(n)])
-    train_peaks = np.column_stack([training_peaks(rec, masks, ns) for rec in records])
-    folds = len(masks)
-    for net, test in zip(train_peaks, ~masks):
-        w = np.vstack([np.full(len(records), 1/len(records)), weights(net)])
-        y = held_out(peaks, test)
-        num += w @ np.nan_to_num(y)
-        den += w @ np.isfinite(y)
-    np.testing.assert_allclose(den[:, :2], folds)
-    # For amplitude, each qualifying site and split receives its rank weight.
+    peaks = np.stack([sw.sweep_peaks(rec, response=retained.SELECT_MS)[2:] for rec in records], axis=1)
+    # Include an all-site reference processed with the identical detector.
+    w = np.vstack([np.full(len(records), 1/len(records)), weights(strength)])
+    y = held_out(peaks, np.ones(n, bool), percentile=retained.PERCENTILE)
+    num, den = w @ np.nan_to_num(y), w @ np.isfinite(y)
+    # For amplitude, each site with enough successes receives its rank weight.
     values = np.divide(num, den, out=np.full_like(num, np.nan), where=den > 0)
-    return values, den / folds, folds
+    return values, den, 1
 
 
 def summarize(sites, da):
-    """Equal-weight maps inside cells, cells inside mice. No held-out sign filter on rates."""
+    """Equal-weight maps inside cells, cells inside mice. Sites are hotspots with a retained sweep."""
     cache = pd.read_pickle(OUT / 'qc_hotspot_trace_cache.pkl')
-    ns, _ = source()
     rows = []
     eligible = sites[sites.animal.isin(da.dropna(subset=['slope']).animal)]
     for key, g in eligible.groupby(LEVEL):
         records = [sw.trace(cache, r) for r in g.itertuples()]
-        values, support, folds = map_scores(records, ns)
+        values, support, folds = map_scores(records, g.total_peak.to_numpy())
         for band, y, avail in zip(('all', *BANDS), values, support):
             rows.append(dict(zip(LEVEL, key), band=band, sites=len(g), folds=folds,
                              sweeps=len(records[0]['traces']), **dict(zip(METRICS, y)),

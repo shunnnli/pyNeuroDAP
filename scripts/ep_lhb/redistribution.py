@@ -15,18 +15,16 @@ GROUPS = ["random", "down", "stable", "up"]
 
 
 def samples(z):
-    """Within-band distribution. Both half maps receive half of each cell's mass."""
+    """Within-band distribution of retained-sweep peaks, with bands ranked by I + E."""
     parts = []
     for prefix, band in BANDS.items():
-        for j in (0, 1) if prefix else (0,):
-            d = z[CELL + ["trajectory"]].copy()
-            d["I"] = z[f"out{1-j}" if prefix else "outward"]
-            d["E"] = z[f"in{1-j}" if prefix else "inward"]
-            d["w"] = z[f"{prefix}fraction{j}"] if prefix else 1.
-            d = d.loc[d.w > 1e-10].copy()
-            d["w"] /= d.groupby(CELL).w.transform("sum") * (2 if prefix else 1)
-            d["band"] = band
-            parts.append(d)
+        d = z[CELL + ["trajectory"]].copy()
+        d["I"], d["E"] = z.outward, z.inward
+        d["w"] = z[f"{prefix}fraction0"] if prefix else 1.
+        d = d.loc[d.w > 1e-10].copy()
+        d["w"] /= d.groupby(CELL).w.transform("sum")
+        d["band"] = band
+        parts.append(d)
     a = pd.concat(parts, ignore_index=True)
     np.testing.assert_allclose(a.groupby(["band", *CELL]).w.sum(), 1.)
     a["w"] /= a.groupby(["band", "animal"]).w.transform("sum")

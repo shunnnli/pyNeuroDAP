@@ -13,6 +13,7 @@ from scipy import signal
 from dmd_source import OUT, ROOT, source
 from sites import CELL, LEVEL
 from hotspot_dynamics import holm
+import retained
 
 D = OUT / 'mini_D'
 MAPS = OUT / 'maps'
@@ -37,7 +38,7 @@ def fingerprint(sites):
     """Invalidate extracted events after edits to detector, source defaults, QC or maps."""
     digest = hashlib.sha256()
     for file in (Path(__file__), ROOT/'pyNeuroDAP/minis.py', ROOT/'notebooks/Shun_dmd_analysis.ipynb',
-                 OUT/'sites.csv', OUT/'qc_hotspot_trace_cache.pkl'):
+                 retained.SITES, retained.CACHE):
         info = file.stat()
         digest.update(str((file.name, info.st_size, info.st_mtime_ns)).encode())
     for key in sites.groupby(CELL).groups:
@@ -57,7 +58,8 @@ def source_events(sites, refresh=False):
         if obj['stamp'] == stamp:
             return obj
     ns, run = source()
-    ns.update(hotspot_metrics_df=sites, qc_hotspot_trace_cache=pd.read_pickle(OUT/'qc_hotspot_trace_cache.pkl'),
+    # Hotspot windows are the retained sweeps of each retained site.
+    ns.update(hotspot_metrics_df=sites, qc_hotspot_trace_cache=retained.cache(),
               display=lambda *args: None)
     with redirect_stdout(StringIO()):
         pools, log = ns['load_rc_baseline_mini_data'](sites, MAPS)

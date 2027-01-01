@@ -105,11 +105,14 @@ def transitions(z,da):
     threshold=z.query("trajectory=='random'").groupby(CELL).total_peak.median().groupby(level=0).median().median()
     v=z.copy()
     v['high']=v.total_peak>=threshold
-    v['stable_sign']=(v.out0-v.in0)*(v.out1-v.in1)>0
+    # Repeat halves exist only for sites with two or more retained sweeps. Others stay missing.
+    split=v.out0.notna()&v.out1.notna()
+    v['stable_sign']=((v.out0-v.in0)*(v.out1-v.in1)>0).astype(float).where(split)
     v['repeated']=True
     for j in [0,1]:
         a,b=v[f'out{j}'],v[f'in{j}']
         v['repeated'] &= ((a-b).abs()<=.2*(a+b)) & (a+b>=threshold)
+    v['repeated']=v.repeated.astype(float).where(split)
     for t in [1,2,3]:v[f'near{t}']=(v.peak_SI.abs()<=t/10)&v.high
     v['positive_tail']=v.peak_SI>.7
     v['negative_tail']=v.peak_SI<-.7
@@ -179,10 +182,11 @@ def spatial(z,da,draws=999):
                 local.append([*key,len(sel),observed,expected,*null])
         from scipy.spatial.distance import squareform
         mat=squareform(dist);np.fill_diagonal(mat,np.inf)
-        for h in [0,1]:
-            rank=rank_weights(g[f'q{h}'].values,np.zeros(len(g),int)).argmax(1)
-            q=g[f'q{1-h}'].values
-            si=(g[f'out{1-h}']-g[f'in{1-h}'])/(g[f'out{1-h}']+g[f'in{1-h}'])
+        for h in [0]:
+            # Rank by I + E and score on the same retained sweeps.
+            rank=rank_weights(g.total_peak.values,np.zeros(len(g),int)).argmax(1)
+            q=g.q.values
+            si=g.peak_SI
             strong=rank==4
             if not strong.any():continue
             nearest=np.argmin(mat[:,strong],axis=1)
@@ -661,7 +665,7 @@ def neighbor_strength(z,radius=1.51):
         count=near.sum(1)
         observed=np.divide((near&same).sum(1),count,out=np.full(n,np.nan),where=count>0)
         chance=(same.sum(1)-1)/(n-1)
-        rank=np.argsort(np.argsort(np.abs(g.q.values),kind='stable'),kind='stable')
+        rank=np.argsort(np.argsort(g.total_peak.values,kind='stable'),kind='stable')
         decile=np.minimum(10*rank//n,9)+1
         for d,o,c in zip(decile,observed,chance):
             if np.isfinite(o):rows.append([*key,d,o,c])
@@ -728,28 +732,47 @@ def trace(cache,r):
     return cache[(str(r.animal),str(r.results_folder),int(r.cell),int(r.search_idx),int(r.final_depth),int(r.spot_order))]
 
 
-def sweep_events(z,sd=2.,min_success=3,*,export=True):
+def sweep_events(z,sd=None,min_success=3,*,percentile=90.,select_ms=(5.,25.),export=True):
     """Classify every sweep as a success or a failure and take each site's sign from its successes.
 
     The yardstick is the peak of a sweep in a window with no stimulus. Within each map, a sweep
-    is an inhibitory success if its inhibitory peak in the response window lies more than `sd` robust
-    standard deviations above the median no-stimulus inhibitory peak. Excitatory successes are defined
-    the same way. A site is responsive if it has at least min_success successes. Its sign is the
-    sign of the net peak of the mean of its successful sweeps.
+    is an inhibitory success if its inhibitory peak in `select_ms` exceeds the `percentile`th percentile
+    of the no-stimulus inhibitory peaks pooled over the map's hotspots. Excitatory successes are defined
+    the same way. Passing `sd` uses the median plus that many robust standard deviations instead.
+    With the percentile rule the sweeps are preprocessed by `unified.py` and a crossing that only
+    continues a pre-stimulus crossing of the same cutoff does not count, as in the default site table.
+    A site is responsive if it has at least min_success successes. Its sign is the sign of the net
+    peak of the mean of its successful sweeps. All QC sweeps of every site in `z` are classified, and
+    the no-stimulus pool covers every hotspot of the map, including those not in `z`.
     """
     keys=LEVEL+['spot_idx']
     cache=pd.read_pickle(OUT/'qc_hotspot_trace_cache.pkl')
+    pool=pd.read_csv(OUT/'hotspot_metrics_df.csv')
+    pool=dict(list(pool.groupby(LEVEL)))
+    def cut(v):
+        return np.percentile(v,percentile) if sd is None else np.median(v)+sd*robust_sd(v)
     rows=[]
-    for _,g in z.groupby(LEVEL):
-        parts=[(r,*sweep_peaks(trace(cache,r))) for r in g.itertuples()]
-        null_out=np.concatenate([p[5] for p in parts]);null_in=np.concatenate([p[6] for p in parts])
-        out_cut=np.median(null_out)+sd*robust_sd(null_out)
-        in_cut=np.median(null_in)+sd*robust_sd(null_in)
+    import unified as un
+    def peaks(r):
+        if sd is not None:
+            return sweep_peaks(trace(cache,r),response=select_ms)
+        t,y=un.preprocess(trace(cache,r))
+        return (t,y,*un.window_peaks(t,y,select_ms or RESPONSE_MS),*un.window_peaks(t,y,CONTROL_MS))
+    for key,g in z.groupby(LEVEL):
+        parts=[(r,*peaks(r)) for r in g.itertuples()]
+        null=[peaks(r)[4:] for r in pool[key].itertuples()]
+        null_out=np.concatenate([p[0] for p in null]);null_in=np.concatenate([p[1] for p in null])
+        out_cut,in_cut=cut(null_out),cut(null_in)
         for r,t,y,h,e,hn,en in parts:
             outward,inward=h>out_cut,e>in_cut
+            if sd is None:
+                window=select_ms or RESPONSE_MS
+                outward=un.fresh_crossing(t,y,out_cut,window)[2]
+                inward=un.fresh_crossing(t,-y,in_cut,window)[2]
             hit=outward|inward
             row=dict(zip(keys,[r.animal,r.results_folder,r.cell,r.search_idx,r.final_depth,r.spot_idx]))
-            row.update(sweeps=len(y),successes=int(hit.sum()),out_cut=out_cut,in_cut=in_cut,
+            lo,hi=select_ms or RESPONSE_MS
+            row.update(select_lo=lo,select_hi=hi,sweeps=len(y),successes=int(hit.sum()),out_cut=out_cut,in_cut=in_cut,
                        out_rate=outward.mean(),in_rate=inward.mean(),
                        null_out_rate=(hn>out_cut).mean(),null_in_rate=(en>in_cut).mean(),
                        null_successes=int(((hn>out_cut)|(en>in_cut)).sum()),
@@ -777,7 +800,11 @@ def sweep_events(z,sd=2.,min_success=3,*,export=True):
     a['upper']=np.where(ok,~((a.mixed==0)&(a.q_success<0)),np.nan)
     a['flipped']=np.where(ok,np.sign(a.q)!=np.sign(a.q_success),np.nan)
     if export:
-        a.drop(columns=[c for c in a if c.startswith('Unnamed')]).to_csv(OUT/'C_success_sites.csv',index=False)
+        # C_success_sites.csv is the all-hotspot 2 SD reference that notebook B's detector audit reads.
+        # Only the legacy call rewrites it.
+        legacy=sd==2. and select_ms is None
+        a.drop(columns=[c for c in a if c.startswith('Unnamed')]).to_csv(
+            OUT/('C_success_sites.csv' if legacy else 'C_event_sites.csv'),index=False)
     return a
 
 
@@ -917,7 +944,7 @@ def success_example(a,mouse='SL455',cell=2,n=3,window=(-10,60)):
     for i,(rows,kind) in enumerate([(sure,'Consistent'),(unsure,'Mixed')]):
         for j,s in enumerate(rows.itertuples()):
             ax=f.add_subplot(grid[i,j+1])
-            t,y,h,e,_,_=sweep_peaks(trace(cache,s))
+            t,y,h,e,_,_=sweep_peaks(trace(cache,s),response=(s.select_lo,s.select_hi))
             keep=(t>=window[0])&(t<=window[1])
             hit=(h>s.out_cut)|(e>s.in_cut)
             ax.plot(t[keep],y[~hit][:,keep].T,color=GRAY,lw=.6,alpha=.55)
@@ -934,16 +961,16 @@ def success_example(a,mouse='SL455',cell=2,n=3,window=(-10,60)):
     return f
 
 
-def threshold_sensitivity(z,da,levels=(2.,3.,4.),counts=(1,2,3)):
-    """Repeat the group comparison over success thresholds and minimum success counts."""
+def threshold_sensitivity(z,da,levels=(90.,92.5,95.,97.5),counts=(1,2,3)):
+    """Repeat the group comparison over control-peak percentiles and minimum success counts."""
     rows=[]
     for sd in levels:
         for k in counts:
-            a=sweep_events(z,sd=sd,min_success=k,export=False)
+            a=sweep_events(z,percentile=sd,min_success=k,export=False)
             fig,m,t=bounds(a,da,export=False)
             plt.close(fig)
             t=t.iloc[0]
-            rows.append(dict(threshold_sd=sd,min_successes=k,sites_kept=a.responsive.mean(),kept_without_stimulus=a.null_responsive.mean(),
+            rows.append(dict(percentile=sd,min_successes=k,sites_kept=a.responsive.mean(),kept_without_stimulus=a.null_responsive.mean(),
                              low_slope=t.low_slope,high_slope=t.high_slope,minimum_switch=t.minimum_switch,
                              minimum_if_mixed_free=t.minimum_if_mixed_free,permutation_p=t.permutation_p,
                              mice_with_sites=int(m.dropna(subset=['slope']).positive.notna().sum())))

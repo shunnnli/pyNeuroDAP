@@ -7,6 +7,7 @@ from scipy import signal
 from pyNeuroDAP.minis import find_monotonic_decay_starts, find_peaks_near_decay
 from mini_events import OUT, D, CELL, LEVEL, SIGNS, baseline, SEED
 from switching import trace
+import retained as retained_sites
 
 
 def filter_windows(windows, fs, cfg):
@@ -43,7 +44,7 @@ def score(y, fs, cfg, polarity, threshold):
     return result
 
 
-def score_cell(key, tested, cache, ref, cfg):
+def score_cell(key, tested, cache, kept, ref, cfg):
     fs = ref.fs
     size = round(.120*fs)+1
     raw = baseline(key)
@@ -52,11 +53,12 @@ def score_cell(key, tested, cache, ref, cfg):
     base = base[np.isfinite(base).all(1)]
     sweeps, records = [], []
     for r in tested.itertuples():
-        rec = trace(cache, r)
+        # Retained sites contribute their retained sweeps. Other tested spots keep every QC sweep.
+        rec = trace(kept if r.retained else cache, r)
         x, t = rec['traces'], rec['time_ms']
         ix = np.flatnonzero((t >= -20-1e-6) & (t <= 100+1e-6))
         np.testing.assert_allclose(t[ix], np.arange(size)*1000/fs-20, atol=1e-5)
-        if len(x) != r.n_sweeps or not np.isfinite(x[:, ix]).all():
+        if len(x) != (r.n_kept if r.retained else r.n_sweeps) or not np.isfinite(x[:, ix]).all():
             raise ValueError(f'Check retained sweeps for {key}')
         sweeps.append(x[:, ix])
         records.extend([(r.spot_idx, j, 'hotspot' if r.retained else 'other')
@@ -71,7 +73,7 @@ def score_cell(key, tested, cache, ref, cfg):
 
 
 def matched_windows(sites, src, refresh=False):
-    """Include all re-tests in maps with retained sites and retain failures explicitly."""
+    """Retained sweeps of retained sites are the hotspot windows. Other tested spots keep all sweeps."""
     fname = OUT/'all_hotspot_pretype_df.csv'
     stamp = (src['stamp'], fname.stat().st_mtime_ns, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     cfg = src['config']
@@ -83,7 +85,8 @@ def matched_windows(sites, src, refresh=False):
     cache = pd.read_pickle(OUT/'qc_hotspot_trace_cache.pkl')
     cols = LEVEL + ['spot_idx']
     tested = pd.read_csv(fname).merge(sites[LEVEL].drop_duplicates(), on=LEVEL, validate='m:1')
-    tested = tested.merge(sites[cols].assign(retained=True), on=cols, how='left', validate='1:1')
+    tested = tested.merge(sites[cols].assign(retained=True, n_kept=sites.n_sweeps), on=cols, how='left', validate='1:1')
+    kept = retained_sites.cache()
     tested['retained'] = tested.retained.notna()
     assert tested.retained.sum() == len(sites)
     if tested[LEVEL].drop_duplicates().duplicated(CELL).any():
@@ -92,7 +95,7 @@ def matched_windows(sites, src, refresh=False):
     rows = []
     for r in src['info'].itertuples():
         key = (r.animal, r.results_folder, r.cell)
-        rows.append(score_cell(key, cells[key], cache, r, cfg))
+        rows.append(score_cell(key, cells[key], cache, kept, r, cfg))
     events = pd.concat(rows, ignore_index=True)
     assert events.kind.eq('hotspot').sum() == sites.n_sweeps.sum()
     events.to_csv(D/'D_windows.csv', index=False)
